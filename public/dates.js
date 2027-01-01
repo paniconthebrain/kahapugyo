@@ -1,9 +1,10 @@
-// Date helpers. Dates are plain YYYY-MM-DD text.
+// Date helpers. Dates are plain YYYY-MM-DD text. Weeks run Saturday to Friday.
 const MS = 864e5;
 const U = s => Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10));
 const S = n => new Date(n).toISOString().slice(0, 10);
 export const add = (s, n) => S(U(s) + n * MS);
 export const diff = (a, b) => Math.round((U(b) - U(a)) / MS);
+export const weekOf = s => add(s, -((new Date(U(s)).getUTCDay() + 1) % 7));
 export const show = (s, o) => new Date(U(s)).toLocaleDateString('en-GB', { ...o, timeZone: 'UTC' });
 
 // Nepali (Bikram Sambat) month lengths. 1 Baisakh 2080 is 14 April 2023.
@@ -15,14 +16,6 @@ export function toBS(s) {
   if (n < 0) return null;
   for (let y = 0; y < BS.length; y++) for (let m = 0; m < 12; m++) { if (n < BS[y][m]) return { y: BS0 + y, m, d: n + 1, last: BS[y][m] }; n -= BS[y][m]; }
   return null;
-}
-
-export function fromBS(y, m, d) {
-  if (!BS[y - BS0] || d < 1 || d > BS[y - BS0][m]) return '';
-  let n = d - 1;
-  for (let i = 0; i < y - BS0; i++) n += BS[i].reduce((a, b) => a + b);
-  for (let i = 0; i < m; i++) n += BS[y - BS0][i];
-  return add(BSDAY, n);
 }
 
 // Does this entry fall on this day? Short months use their last day.

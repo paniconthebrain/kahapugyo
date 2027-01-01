@@ -8,9 +8,7 @@ import { scan, launch, run, TYPES } from './lib/posts.js';
 import { activity } from './lib/claude.js';
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
-const JS = 'text/javascript; charset=utf-8';
-const PAGES = { '/': ['index.html', 'text/html; charset=utf-8'], '/style.css': ['style.css', 'text/css; charset=utf-8'], '/vollkorn.woff2': ['vollkorn.woff2', 'font/woff2'] };
-for (const f of ['app', 'core', 'panels', 'parse', 'way', 'dates', 'vault']) PAGES[`/${f}.js`] = [`${f}.js`, JS];
+const PAGES = { '/': ['index.html', 'text/html; charset=utf-8'], '/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/dates.js': ['dates.js', 'text/javascript; charset=utf-8'], '/vault.js': ['vault.js', 'text/javascript; charset=utf-8'], '/style.css': ['style.css', 'text/css; charset=utf-8'], '/icons.js': ['icons.js', 'text/javascript; charset=utf-8'], '/onest.woff2': ['onest.woff2', 'font/woff2'] };
 
 export function createApp({ dir, logs, runner = run }) {
   const store = new Store(dir);
@@ -88,6 +86,6 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(file
     dir: process.env.KAHA_DIR || path.join(os.homedir(), '.kaha'),
     logs: path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects'),
   });
-  app.on('error', e => { if (e.code === 'EADDRINUSE') { console.log(`Kaha is already running in another window: ${url}\nJust updated it? Close that other window first, then start this again.`); browse(); } else throw e; });
+  app.on('error', e => { if (e.code === 'EADDRINUSE') { console.log(`Kaha looks like it is already running: ${url}`); browse(); } else throw e; });
   app.listen(port, '127.0.0.1', () => { console.log(`Kaha is running at ${url}\nKeep this window open. Close it to stop Kaha.`); browse(); });
 }
