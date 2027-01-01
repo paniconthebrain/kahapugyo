@@ -1,5 +1,19 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Kaha</title><link rel="icon" href="data:,"><link rel="stylesheet" href="style.css"></head>
-<body><div id="app"><aside></aside><main></main></div><dialog></dialog><div id="toast" role="status"></div>
-<script type="module" src="app.js"></script></body></html>
+<title>Kaha pugyo?</title><link rel="icon" href="data:,"><link rel="stylesheet" href="style.css"></head>
+<body>
+<main id="app">
+  <div id="room">
+    <header><ul id="due"></ul><div id="tools"></div></header>
+    <div id="say"><p id="ask"></p><h1 id="line"></h1><p id="sub"></p><div id="acts"></div><ul id="picks"></ul></div>
+    <form id="box">
+      <input id="in" type="text" autocomplete="off" spellcheck="false" enterkeyhint="done" role="combobox" aria-expanded="false" aria-controls="means" aria-autocomplete="list">
+      <div id="below"><ul id="means" role="listbox" aria-label="What Enter will do"></ul><footer><p id="note" role="status"></p><button type="button" id="help" class="word">What can I type?</button></footer></div>
+    </form>
+  </div>
+  <section id="panel" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="ptitle" hidden></section>
+  <dialog></dialog>
+</main>
+<p id="away" hidden>Kaha is floating on top of your other windows. Close it there to bring it back here.</p>
+<script type="module" src="app.js"></script>
+</body></html>
