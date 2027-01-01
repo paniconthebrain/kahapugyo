@@ -1,0 +1,9 @@
+{
+  "name": "kahapugyo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A local sprint board: weekly tasks, dates, goals, ideas, Claude Code activity, and where each post has been published.",
+  "type": "module",
+  "scripts": { "start": "node server.js --open", "test": "node --test" },
+  "engines": { "node": ">=18" }
+}

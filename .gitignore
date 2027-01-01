@@ -1,0 +1,10 @@
+# Kaha keeps your data in ~/.kaha, outside this folder. These lines are a second guard.
+.kaha/
+data.json
+kaha-backup*.json
+*.jsonl
+.env*
+*.mp4
+*.mov
+*.webm
+node_modules/
