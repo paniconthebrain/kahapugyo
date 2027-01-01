@@ -12,14 +12,18 @@ const $ = s => document.querySelector(s);
 const id = () => crypto.randomUUID();
 const today = () => new Date().toLocaleDateString('en-CA');
 const h = (t, c, ...k) => { const e = document.createElement(t); if (c) e.className = c; e.append(...k.flat(Infinity).filter(x => x != null && x !== false)); return e; };
-const ic = n => { const s = document.createElement('span'); s.innerHTML = ICONS[n]; s.firstElementChild.setAttribute('aria-hidden', 'true'); return s.firstElementChild; };
+const ic = n => { const s = document.createElement('span'); s.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[n]}</svg>`; return s.firstElementChild; };
 const btn = (c, f, ...k) => { const e = h('button', c, ...k); e.type = 'button'; e.onclick = f; return e; };
-const ib = (n, label, f, on) => { const e = btn('ib' + (on ? ' on' : ''), f, ic(n)); e.ariaLabel = e.title = label; return e; };
+const ib = (n, label, f, on) => { const e = btn('ib' + (on ? ' on' : ''), f, ic(n)); e.ariaLabel = e.dataset.tip = label; e.onpointerenter = e.onfocus = () => e.classList.toggle('start', e.getBoundingClientRect().left < 180); return e; };
 const proj = i => D.projects.find(p => p.id === i) || D.projects[0] || { name: 'No project', color: 'pink' };
-const paint = (e, c) => { const k = COLORS.includes(c) ? c : 'pink'; e.style.background = `var(--${k}b)`; e.style.color = `var(--${k})`; return e; };
+const paint = (e, c) => { e.style.color = `var(--${COLORS.includes(c) ? c : 'pink'})`; return e; };
+// Short on the page, the whole thing when you point at it.
+const full = (e, t) => { e.title = t; return e; };
+const sub = p => p.sub && h('span', 'm', p.sub.replaceAll('\\', '/') + '/');
 const tag = i => paint(h('span', 'tag', proj(i).name), proj(i).color);
 const time = t => t ? new Date('2000-01-01T' + t).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : '';
-const hd = (t, x) => h('div', 'hd', h('h2', '', t), h('span', 'm', x ?? ''));
+const hd = (t, x) => h('div', 'hd', h('h2', '', t), h('span', 'm', x || ''));
+const stop = (c, n, count, ...k) => h('div', 'col ' + c, h('h2', '', n, h('span', 'm', count || '')), h('div', 'rail'), ...k);
 const empty = t => h('p', 'empty', t);
 let tt; const toast = t => { $('#toast').textContent = t; clearTimeout(tt); tt = setTimeout(() => $('#toast').textContent = '', 4000); };
 const ago = t => { const m = Math.round((Date.now() - t) / 6e4); if (m < 60) return m < 2 ? 'Just now' : m + ' min ago'; const d = diff(new Date(t).toLocaleDateString('en-CA'), today()); return d === 0 ? Math.round(m / 60) + 'h ago' : d === 1 ? 'Yesterday' : d + ' days ago'; };
@@ -86,96 +90,116 @@ const pickPlatforms = () => ask('Platforms', [['p', 'One on each line', D.settin
 
 // ---- sprint ----
 const late = t => diff(t.week, weekOf(today())) / 7;
+const since = n => full(h('span', n >= 3 ? 'm late' : 'm', n > 1 ? n + ' weeks ago' : 'Last week'), 'Carried over');
 const board = () => { const w = weekOf(today()); return D.tasks.filter(t => t.col < 2 ? true : t.col === 2 && weekOf(t.doneOn || t.week) === w); };
 const move = (i, c) => edit('tasks', i, t => { t.col = c; t.doneOn = c === 2 ? today() : ''; });
 function card(t) {
   const isToday = D.today.date === today() && D.today.task === t.id, n = late(t);
-  const e = h('div', 'card' + (t.col === 2 ? ' done' : ''), btn('t', () => editTask(t), t.title), h('div', 'r', h('span', '', tag(t.project), n > 0 && t.col < 2 && h('span', 'm', ` Carried over${n > 1 ? ' ' + n + ' weeks' : ''}`)),
+  const e = h('div', 'card' + (t.col === 2 ? ' done' : ''), btn('t', () => editTask(t), t.title), h('div', 'r', tag(t.project), n > 0 && t.col < 2 && since(n),
     h('span', 'acts', t.col < 2 && ib('star', isToday ? 'Remove as today\'s main task' : 'Make it today\'s main task', () => change(d => { d.today = { date: today(), task: isToday ? '' : t.id }; }), isToday),
       ib(t.col === 2 ? 'undo-2' : 'arrow-right', t.col === 2 ? 'Move back to To do' : 'Move to ' + COLS[t.col + 1], () => move(t.id, (t.col + 1) % 3)))));
   e.draggable = true; e.ondragstart = x => x.dataTransfer.setData('text/plain', t.id); return e;
 }
-const drop = (e, f) => { e.ondragover = x => { x.preventDefault(); e.classList.add('over'); }; e.ondragleave = () => e.classList.remove('over'); e.ondrop = x => { x.preventDefault(); e.classList.remove('over'); const t = find('tasks', x.dataTransfer.getData('text/plain')); if (t) f(t); }; return e; };
+const drop = (e, f) => { e.ondragover = x => { x.preventDefault(); e.classList.add('over'); }; e.ondragleave = x => { if (!e.contains(x.relatedTarget)) e.classList.remove('over'); }; e.ondrop = x => { x.preventDefault(); e.classList.remove('over'); const t = find('tasks', x.dataTransfer.getData('text/plain')); if (t) f(t); }; return e; };
 function goal(g) {
-  const n = g.steps.filter(s => s.done).length, nx = g.steps.find(s => !s.done), i = h('i'); i.style.width = (g.steps.length ? n / g.steps.length * 100 : 0) + '%';
-  return h('div', 'goal', h('div', 'r', h('b', '', g.title), ib('pencil', 'Edit goal', () => editGoal(g))), h('div', 'bar', i),
-    h('div', 'r', h('span', 'm', g.steps.length ? `${n} of ${g.steps.length} steps` : 'No steps yet'), nx ? btn('lk', () => edit('goals', g.id, x => { const s = x.steps.find(y => !y.done); if (s) s.done = true; }), 'Step done') : !g.steps.length && btn('lk', () => editGoal(g), 'Add steps')), nx ? h('div', 'm', 'Next: ' + nx.t) : g.steps.length > 0 && h('div', 'm', 'All done'));
+  const n = g.steps.filter(s => s.done).length, nx = g.steps.find(s => !s.done), road = full(h('div', 'steps', g.steps.map(s => h('i', s.done ? 'on' : ''))), g.steps.length ? `${n} of ${g.steps.length} steps` : 'No steps yet');
+  road.role = 'img'; road.ariaLabel = road.title;
+  return h('div', 'goal', h('div', 'r', h('b', '', g.title), ib('pencil', 'Edit goal', () => editGoal(g))), road,
+    h('div', 'r nx', nx ? [ib('circle-check', 'Step done', () => edit('goals', g.id, x => { const s = x.steps.find(y => !y.done); if (s) s.done = true; })), h('span', 'm', nx.t)] : g.steps.length ? h('span', 'm', 'All done') : btn('lk', () => editGoal(g), 'Add steps')));
 }
 const left = p => D.settings.platforms.filter(n => !D.posts[p.id]?.[n]);
-const badge = f => f.live ? h('span', 'tag', f.sessions.reduce((n, s) => n + s.agentCount, 0) ? f.sessions.reduce((n, s) => n + s.agentCount, 0) + ' agents working' : 'Working now') : h('span', 'm', ago(f.time));
-const shade = e => { if (e.className === 'tag') { e.style.background = 'var(--yesb)'; e.style.color = 'var(--yes)'; } return e; };
+const dots = p => full(h('span', 'dots', D.settings.platforms.map(n => h('i', D.posts[p.id]?.[n] ? 'on' : ''))), left(p).join(', ') + ' left');
+const badge = f => { const n = f.sessions.reduce((a, s) => a + s.agentCount, 0); return f.live ? h('span', 'm live', n ? `${n} ${n > 1 ? 'agents' : 'agent'} working` : 'Working now') : h('span', 'm', ago(f.time)); };
 const fname = f => D.projects.find(p => p.folders?.includes(f.cwd))?.name || f.name;
+
+// The week as a hillside. Every day is a flat step, today is the widest and the highest, and the road is lit up to today.
+function hill(days, now) {
+  const down = [0, 46, 72, 88, 98, 104, 108], road = h('div', 'road'), list = h('ol', '', days), at = [];
+  days.forEach((e, i) => { const w = (i === now ? 2.5 : 1) / 8.5 * 1000, y = 172 + down[Math.abs(i - now)]; e.style.setProperty('--y', y); at.push({ x: i ? at[i - 1].x + at[i - 1].w : 0, w, y }); });
+  let way = `M-900 ${at[0].y + 44}C-400 ${at[0].y + 44} -200 ${at[0].y} -12 ${at[0].y}`, walk = '';
+  at.forEach((p, i) => { const end = p.x + p.w * (i === now ? .74 : i < now ? .5 : .64), n = at[i + 1], mid = n && (end + n.x - 6) / 2; way += `L${end} ${p.y}`; if (i === now) walk = way; way += n ? `C${mid} ${p.y} ${mid} ${n.y} ${n.x - 6} ${n.y}` : `C1100 ${p.y} 1300 ${p.y + 44} 1900 ${p.y + 44}`; });
+  road.innerHTML = `<svg viewBox="0 0 1000 400" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="land" gradientUnits="userSpaceOnUse" x1="0" y1="172" x2="0" y2="400"><stop style="stop-color:var(--up)"/><stop offset="1" style="stop-color:var(--bg)"/></linearGradient>
+    <linearGradient id="walk" gradientUnits="userSpaceOnUse" x1="${at[now].x - 520}" x2="${at[now].x}" y1="0" y2="0"><stop style="stop-color:var(--off)"/><stop offset="1" style="stop-color:var(--lit)"/></linearGradient><radialGradient id="sun"><stop style="stop-color:var(--glow)"/><stop offset="1" style="stop-color:var(--glow);stop-opacity:0"/></radialGradient></defs>
+    <path d="${way}V400H-900Z" fill="url(#land)"/><ellipse class="sun" cx="${at[now].x + 75}" cy="130" rx="200" ry="240" fill="url(#sun)"/><path class="way" d="${way}" vector-effect="non-scaling-stroke"/><path class="walk" d="${walk}" vector-effect="non-scaling-stroke"/></svg>`;
+  list.style.gridTemplateColumns = days.map((e, i) => `minmax(0,${i === now ? 2.5 : 1}fr)`).join(' '); road.append(list); return road;
+}
 
 const V = {
   Week() {
-    const now = today(), w = weekOf(now), week = h('div', 'week'), list = board(), main = D.today.date === now && list.find(t => t.id === D.today.task);
+    const now = today(), w = weekOf(now), week = [], list = board(), main = D.today.date === now && list.find(t => t.id === D.today.task);
     for (let i = 0; i < 7; i++) {
       const s = add(w, i), t = s === now, b = toBS(s);
-      const e = h('div', 'day' + (t ? ' t' : ''), h('div', 'm', t ? 'Today' : show(s, { weekday: 'short' }), b && ` · ${b.d} ${MONTHS[b.m].slice(0, 3)}`), h('div', 'n', +s.slice(8)),
-        t && (main ? btn('focus', () => editTask(main), main.title) : h('div', 'm', 'Drop one task here')),
+      const e = h('li', t ? 'now' : '', h('div', 'n', +s.slice(8)), h('div', 'm', t ? 'Today' : show(s, { weekday: 'short' }), b && ` · ${b.d} ${MONTHS[b.m].slice(0, 3)}`),
+        t && (main ? btn('focus', () => editTask(main), main.title) : h('p', 'focus', 'Drop one task here')),
         D.dates.filter(d => falls(d, s) && !(d.done || []).includes(s)).sort((a, z) => (a.time || '').localeCompare(z.time || '')).map(d => paint(btn('ev', () => editDate(d), d.title, d.time && h('small', '', time(d.time))), proj(d.project).color)));
-      week.append(t ? drop(e, x => change(d => { d.today = { date: now, task: x.id }; const y = d.tasks.find(z => z.id === x.id); if (y?.col === 2) { y.col = 0; y.doneOn = ''; } })) : e);
+      week.push(t ? drop(e, x => change(d => { d.today = { date: now, task: x.id }; const y = d.tasks.find(z => z.id === x.id); if (y?.col === 2) { y.col = 0; y.doneOn = ''; } })) : e);
     }
     const stuck = D.tasks.filter(t => t.col < 2 && late(t) >= 3), fri = new Date(now + 'T12:00').getDay() === 5, carried = list.filter(t => t.col < 2 && late(t) > 0).length, todo = posts.posts.filter(p => left(p).length);
-    return [(fri || stuck.length > 0) && h('div', 'note', h('span', '', stuck.length ? `${stuck.length} ${stuck.length > 1 ? 'tasks have' : 'task has'} been waiting 3 weeks or more.` : 'It\'s Friday. Look back at the week before the new one starts.'), btn('btn go', () => go('Review'), 'Open review')), week,
-      h('div', 'split', h('div', '', hd('This week', `${list.filter(t => t.col < 2).length} open${carried ? `, ${carried} carried over` : ''}`),
-        h('div', 'cols', COLS.map((n, i) => { const l = list.filter(t => t.col === i); return drop(h('div', 'col', hd(n, l.length), l.map(card), !l.length && !i && empty('Add your first task in the box at the top.')), t => move(t.id, i)); })),
-        h('div', 'cols lo', h('div', '', hd('Last worked on'), act.folders.slice(0, 3).map(f => h('div', 'li', h('div', 'g', h('b', '', fname(f)), h('div', 'm', (f.sessions[0].title || f.sessions[0].prompt).slice(0, 90))), shade(badge(f)))), !act.folders.length && empty('Your Claude Code projects show up here.')),
-          h('div', '', hd('Still to post', todo.length || ''), todo.slice(0, 3).map(p => h('div', 'li', h('div', 'g', h('b', 'name', p.name), h('div', 'm', left(p).join(', ') + ' left')), ib('arrow-right', 'Go to Posts', () => go('Posts')))), !todo.length && empty(D.settings.folder ? 'Everything is posted.' : 'Pick your posts folder in the Posts tab.')))),
-        h('div', '', hd('Goals'), D.goals.map(goal), !D.goals.length && empty('Pick Goal in the top box to add one.')))];
+    const lanes = h('div', 'cols', COLS.map((n, i) => { const l = list.filter(t => t.col === i); return drop(stop(['', 'going', 'lit'][i], n, l.length, l.map(card), !l.length && !i && empty('Add your first task in the box at the top.')), t => move(t.id, i)); }));
+    full(lanes.querySelector('h2'), `${list.filter(t => t.col < 2).length} open${carried ? `, ${carried} carried over` : ''}`);
+    return [(fri || stuck.length > 0) && h('p', 'note', stuck.length ? `${stuck.length} ${stuck.length > 1 ? 'tasks' : 'task'} waiting 3 weeks or more` : 'It\'s Friday', btn('lk', () => go('Review'), 'Open review')), hill(week, diff(w, now)),
+      lanes,
+      h('div', 'part', h('h2', '', 'Goals'), D.goals.length ? h('div', 'goals', D.goals.map(goal)) : empty('Pick Goal in the top box to add one.')),
+      h('div', 'part two', h('div', '', h('h2', '', 'Last worked on'), act.folders.slice(0, 3).map(f => h('div', 'li', h('div', 'g', h('b', '', fname(f)), h('div', 'm cut', f.sessions[0].title || f.sessions[0].prompt)), badge(f))), !act.folders.length && empty('Your Claude Code projects show up here.')),
+        h('div', '', h('h2', '', 'Still to post', todo.length > 3 && h('span', 'm', todo.length)), todo.slice(0, 3).map(p => h('div', 'li', full(h('b', 'g cut', p.name), p.name), dots(p), ib('arrow-right', 'Go to Posts', () => go('Posts')))), !todo.length && empty(D.settings.folder ? 'Everything is posted.' : 'Pick your posts folder in the Posts tab.')))];
   },
   Projects() {
-    return [h('div', 'row', btn('btn', () => editProject(), 'New project')), !act.found && empty('No Claude Code logs were found on this PC yet.'),
-      D.projects.map(p => { const fs = act.folders.filter(f => p.folders?.includes(f.cwd)); return h('div', 'proj', h('div', 'r', h('span', 'row', tag(p.id), h('span', 'm', p.next ? 'Next: ' + p.next : 'No next step')), ib('pencil', 'Edit project', () => editProject(p))), fs.map(folder)); }),
-      act.folders.some(f => !D.projects.some(p => p.folders?.includes(f.cwd))) && h('div', 'proj', hd('Not in a project yet'), act.folders.filter(f => !D.projects.some(p => p.folders?.includes(f.cwd))).map(folder))];
+    const loose = act.folders.filter(f => !D.projects.some(p => p.folders?.includes(f.cwd)));
+    return [h('div', 'bar', btn('btn', () => editProject(), 'New project')), !act.found && empty('No Claude Code logs were found on this PC yet.'),
+      D.projects.map(p => h('div', 'proj', h('div', '', h('div', 'row', paint(h('h2', 'name', p.name), p.color), ib('pencil', 'Edit project', () => editProject(p))), p.next && h('p', 'm', 'Next: ' + p.next)), h('div', '', act.folders.filter(f => p.folders?.includes(f.cwd)).map(folder)))),
+      loose.length > 0 && h('div', 'proj', h('div', '', h('h2', '', 'Not in a project yet')), h('div', '', loose.map(folder)))];
   },
-  Ideas() { return [h('div', 'cols', ['Rough', 'Good', 'Dropped'].map(n => { const l = D.ideas.filter(x => x.state === n); return h('div', 'col', hd(n, l.length), l.map(x => h('div', 'card', btn('t', () => editIdea(x), x.text), h('div', 'r', tag(x.project), n === 'Good' ? btn('lk', () => { change(d => { d.ideas = d.ideas.filter(y => y.id !== x.id); d.tasks.push(task(x.text, x.project, x.id)); }); go('Week'); }, 'Do this week') : n === 'Rough' && btn('lk', () => edit('ideas', x.id, y => { y.state = 'Good'; }), 'Mark good')))), !l.length && n === 'Rough' && empty('Pick Idea in the top box and write it down, however rough.')); }))]; },
+  Ideas() { return [h('div', 'cols', [['Rough', ''], ['Good', 'lit'], ['Dropped', 'fade']].map(([n, c]) => { const l = D.ideas.filter(x => x.state === n); return stop(c, n, l.length, l.map(x => h('div', 'card' + (n === 'Dropped' ? ' done' : ''), btn('t', () => editIdea(x), x.text), h('div', 'r', tag(x.project), h('span', 'acts', n === 'Good' ? ib('arrow-right', 'Do this week', () => { change(d => { d.ideas = d.ideas.filter(y => y.id !== x.id); d.tasks.push(task(x.text, x.project, x.id)); }); go('Week'); }) : n === 'Rough' && ib('arrow-right', 'Mark good', () => edit('ideas', x.id, y => { y.state = 'Good'; })))))), !l.length && n === 'Rough' && empty('Pick Idea in the top box and write it down, however rough.')); }))]; },
   Posts() {
-    const bar = h('div', 'note', h('span', 'm name', D.settings.folder || 'No folder picked yet'), h('span', 'row', btn('btn' + (D.settings.folder ? '' : ' go'), () => pickFolder('folder', 'Posts folder'), D.settings.folder ? 'Change folder' : 'Pick folder'), btn('btn', pickPlatforms, 'Platforms'), D.settings.folder && btn('btn', load, 'Check again')));
+    const bar = h('div', 'bar', h('span', 'm name', D.settings.folder || 'No folder picked yet'), btn('btn' + (D.settings.folder ? '' : ' go'), () => pickFolder('folder', 'Posts folder'), D.settings.folder ? 'Change folder' : 'Pick folder'), btn('btn', pickPlatforms, 'Platforms'), D.settings.folder && btn('btn', load, 'Check again'));
     const l = [...posts.posts].sort((a, b) => (left(b).length > 0) - (left(a).length > 0) || b.time - a.time);
     return [bar, posts.error && h('p', 'err', posts.error), D.settings.folder && !posts.error && !l.length && empty('No videos or images in this folder yet.'), h('div', 'grid', l.map(p => {
-      const th = btn('th', () => play(p), p.kind === 'image' ? Object.assign(new Image(), { src: '/media/' + p.id, alt: '', loading: 'lazy' }) : Object.assign(h('video'), { src: '/media/' + p.id + '#t=0.5', preload: 'metadata', muted: true })); th.ariaLabel = 'View ' + p.name; paint(th, 'blue');
+      const th = btn('th', () => play(p), p.kind === 'image' ? Object.assign(new Image(), { src: '/media/' + p.id, alt: '', loading: 'lazy' }) : Object.assign(h('video'), { src: '/media/' + p.id + '#t=0.5', preload: 'metadata', muted: true })); th.ariaLabel = 'View ' + p.name;
       const has = D.tasks.some(t => t.post === p.id && t.col < 2);
-      return h('div', '', th, h('b', 'name', p.name), p.sub && h('div', 'm name', p.sub), h('div', 'pl', D.settings.platforms.map(n => { const y = !!D.posts[p.id]?.[n], e = btn('', () => tick(p, n, !y), n + (y ? ' yes' : ' no')); e.ariaPressed = y; return e; })),
-        btn('lk', () => launch('open', p), 'Open'), btn('lk', () => launch('reveal', p), 'Show in folder'), left(p).length > 0 && !has && btn('lk', () => change(d => d.tasks.push({ ...task(`Post ${p.name} everywhere`, d.projects[0].id, 't' + p.id + Date.now()), post: p.id })), 'Do this week'));
+      return h('div', '', h('div', 'pic', th, h('span', 'acts', left(p).length > 0 && !has && ib('arrow-right', 'Do this week', () => change(d => d.tasks.push({ ...task(`Post ${p.name} everywhere`, d.projects[0].id, 't' + p.id + Date.now()), post: p.id }))), ib('square-arrow-out-up-right', 'Open', () => launch('open', p)), ib('folder', 'Show in folder', () => launch('reveal', p)))),
+        full(h('b', 'name', sub(p), p.name), p.name), h('div', 'pl', D.settings.platforms.map(n => { const y = !!D.posts[p.id]?.[n], e = btn('', () => tick(p, n, !y), n); e.ariaPressed = y; e.ariaLabel = e.title = n + (y ? ' yes' : ' no'); return e; })));
     }))];
   },
   Documents() {
-    return [h('div', 'note', h('span', 'm name', D.settings.docs || 'Pick the folder where you keep your documents. They stay where they are.'), h('span', 'row', btn('btn' + (D.settings.docs ? '' : ' go'), () => pickFolder('docs', 'Documents folder'), D.settings.docs ? 'Change folder' : 'Pick folder'), D.settings.docs && btn('btn', load, 'Check again'))), docs.error && h('p', 'err', docs.error), D.settings.docs && !docs.error && !docs.docs.length && empty('No documents in this folder yet.'),
-      docs.docs.map(p => h('div', 'li', paint(h('div', 'dt', p.kind), 'blue'), h('div', 'g', h('b', 'name', p.name), h('div', 'm name', [p.sub, ago(p.time)].filter(Boolean).join(', '))), h('span', '', btn('lk', () => launch('open', p), 'Open'), btn('lk', () => launch('reveal', p), 'Show in folder'), btn('lk', () => editDate({ title: p.name.replace(/\.\w+$/, '') + ' expires', date: '', project: D.projects[0].id }), 'Add expiry date'))))];
+    return [h('div', 'bar', h('span', 'm name', D.settings.docs || 'Pick the folder where you keep your documents. They stay where they are.'), btn('btn' + (D.settings.docs ? '' : ' go'), () => pickFolder('docs', 'Documents folder'), D.settings.docs ? 'Change folder' : 'Pick folder'), D.settings.docs && btn('btn', load, 'Check again')), docs.error && h('p', 'err', docs.error), D.settings.docs && !docs.error && !docs.docs.length && empty('No documents in this folder yet.'),
+      h('div', 'list', docs.docs.map(p => h('div', 'li', h('b', 'g name', sub(p), p.name), h('span', 'm', ago(p.time)), h('span', 'acts', ib('square-arrow-out-up-right', 'Open', () => launch('open', p)), ib('folder', 'Show in folder', () => launch('reveal', p)), ib('calendar-clock', 'Add expiry date', () => editDate({ title: p.name.replace(/\.\w+$/, '') + ' expires', date: '', project: D.projects[0].id }))))))];
   },
   Dates() {
     const now = today(), l = D.dates.map(d => [d, next(d, now)]).filter(x => x[1]).sort((a, b) => (a[1] + (a[0].time || '')).localeCompare(b[1] + (b[0].time || '')));
-    return [!l.length && empty('Nothing coming up. Pick Date in the top box to add a visit, a bill or your salary day.'), l.map(([d, s]) => {
+    return [!l.length && empty('Nothing coming up. Pick Date in the top box to add a visit, a bill or your salary day.'), h('div', 'list trail', l.map(([d, s]) => {
       const b = toBS(s), n = diff(now, s);
-      const row = h('div', 'li', paint(h('div', 'dt', h('strong', '', +s.slice(8)), show(s, { month: 'short' })), proj(d.project).color), h('div', 'g', h('b', '', d.title), h('div', 'm', h('span', n < 0 ? 'late' : '', n < 0 ? 'Late' : n === 0 ? 'Today' : n === 1 ? 'Tomorrow' : `In ${n} days`), [show(s, { weekday: 'long' }), time(d.time), b && `${b.d} ${MONTHS[b.m]}`, d.repeat && REPEAT.find(r => r[0] === d.repeat)?.[1]].filter(Boolean).map(x => ', ' + x))),
-        ib('calendar-plus', 'Add to Google Calendar', () => window.open(gcal(d, s), '_blank', 'noopener')), ib('pencil', 'Edit', () => editDate(d)), ib('check', 'Done', () => edit('dates', d.id, x => { x.done = [...(x.done || []), s].slice(-60); })));
-      return row;
-    })];
+      return h('div', 'li' + (n === 0 ? ' on' : ''), h('div', 'dt', h('strong', '', +s.slice(8)), show(s, { month: 'short' })), paint(h('i', 'dot'), proj(d.project).color), h('div', 'g', h('b', 'name', d.title), h('div', 'm', [show(s, { weekday: 'long' }), time(d.time), b && `${b.d} ${MONTHS[b.m]}`, d.repeat && REPEAT.find(r => r[0] === d.repeat)?.[1]].filter(Boolean).join(', '))),
+        h('span', n < 0 ? 'late' : n === 0 ? 'live' : 'm', n < 0 ? 'Late' : n === 0 ? 'Today' : n === 1 ? 'Tomorrow' : `In ${n} days`),
+        h('span', 'acts', ib('calendar-plus', 'Add to Google Calendar', () => window.open(gcal(d, s), '_blank', 'noopener')), ib('pencil', 'Edit', () => editDate(d)), ib('check', 'Done', () => edit('dates', d.id, x => { x.done = [...(x.done || []), s].slice(-60); }))));
+    }))];
   },
-  Goals() { return [D.goals.map(goal), !D.goals.length && empty('Pick Goal in the top box to add one. Small steps work best.')]; },
+  Goals() { return [h('div', 'goals big', D.goals.map(goal)), !D.goals.length && empty('Pick Goal in the top box to add one. Small steps work best.')]; },
   Review() {
     const w = weekOf(today()), done = D.tasks.filter(t => t.col === 2 && weekOf(t.doneOn || t.week) === w), opn = D.tasks.filter(t => t.col < 2).sort((a, b) => late(b) - late(a));
-    return [hd('Done this week', done.length), done.map(t => h('div', 'li', h('div', 'g', h('b', '', t.title)), tag(t.project))), !done.length && empty('Nothing finished yet this week.'), h('br'), hd('Still open', opn.length),
-      opn.map(t => h('div', 'li', h('div', 'g', h('b', '', t.title), h('div', late(t) >= 3 ? 'late' : 'm', late(t) >= 3 ? `Waiting ${late(t)} weeks. Do it or drop it.` : late(t) ? `Carried over ${late(t)} ${late(t) > 1 ? 'weeks' : 'week'}` : 'From this week')), tag(t.project), late(t) >= 3 && btn('btn', () => edit('tasks', t.id, x => { x.week = weekOf(today()); }), 'I\'ll do it'), btn('btn bad', () => edit('tasks', t.id, x => { x.col = 3; }), 'Drop'))), !opn.length && empty('Nothing left open.')];
+    return [hd('Done this week', done.length), h('div', 'list trail', done.map(t => h('div', 'li on', h('i', 'dot'), h('b', 'g name', t.title), tag(t.project)))), !done.length && empty('Nothing finished yet this week.'), hd('Still open', opn.length),
+      h('div', 'list trail open', opn.map(t => h('div', 'li', h('i', 'dot'), h('b', 'g name', t.title), late(t) > 0 ? since(late(t)) : h('span'), tag(t.project), h('span', 'row', late(t) >= 3 && btn('btn', () => edit('tasks', t.id, x => { x.week = weekOf(today()); }), 'I\'ll do it'), btn('btn bad', () => edit('tasks', t.id, x => { x.col = 3; }), 'Drop'))))), !opn.length && empty('Nothing left open.')];
   },
   Locked() {
-    if (!D.vault) return [empty('A locked place for passwords and personal details. It is encrypted with one master password that only you know. If you forget it, nobody can open it again, not even me.'), btn('btn go', () => setMaster(false), 'Set a master password')];
-    if (!open) { const f = h('form', 'row'), i = h('input', 'box'), e = h('p', 'err'); i.type = 'password'; i.id = 'master'; i.ariaLabel = 'Master password'; i.placeholder = 'Master password'; i.style.maxWidth = '300px'; i.style.marginTop = 0; e.setAttribute('role', 'alert');
+    if (!D.vault) return [empty('For passwords and personal details. One master password opens it. If you forget that, nobody can open it again.'), btn('btn go', () => setMaster(false), 'Set a master password')];
+    if (!open) { const f = h('form', 'row'), i = h('input', 'box'), e = h('p', 'err'); i.type = 'password'; i.id = 'master'; i.ariaLabel = 'Master password'; i.placeholder = 'Master password'; e.setAttribute('role', 'alert');
       f.append(i, h('button', 'btn go', 'Unlock')); f.onsubmit = async x => { x.preventDefault(); e.textContent = 'Opening...'; try { open = await vault.unlock(i.value, D.vault); touch(); render(); } catch { e.textContent = 'That master password is not right.'; i.select(); } }; return [f, e]; }
-    return [h('div', 'note', h('span', 'm', 'Locks by itself after 5 minutes without use.'), h('span', 'row', btn('btn go', () => editSecret(), 'Add to Locked'), btn('btn', () => setMaster(true), 'Change master password'), btn('btn', lock, 'Lock now'))), !open.items.length && empty('Nothing here yet. Add a login, or a note with your details.'),
-      [...open.items].sort((a, b) => a.name.localeCompare(b.name)).map(s => { const m = h('div', 'm name', [s.user, s.secret && '••••••••'].filter(Boolean).join(', ')), n = s.note && h('div', 'm name', s.note); if (n) { n.style.whiteSpace = 'pre-wrap'; n.hidden = true; } return h('div', 'li', h('div', 'g', h('b', '', s.name), m, n), ib('eye', 'Show or hide', () => { touch(); const on = m.dataset.on = m.dataset.on ? '' : '1'; m.textContent = [s.user, s.secret && (on ? s.secret : '••••••••')].filter(Boolean).join(', '); if (n) n.hidden = !on; }), s.user && btn('lk', () => copy(s.user, 'Username copied'), 'Copy user'), s.secret && btn('lk', () => copySecret(s.secret), 'Copy password'), ib('pencil', 'Edit', () => editSecret(s))); })];
+    return [h('div', 'bar', h('span', 'm', 'Locks by itself after 5 minutes without use.'), btn('btn go', () => editSecret(), 'Add to Locked'), btn('btn', () => setMaster(true), 'Change master password'), btn('btn', lock, 'Lock now')), !open.items.length && empty('Nothing here yet. Add a login, or a note with your details.'),
+      h('div', 'list', [...open.items].sort((a, b) => a.name.localeCompare(b.name)).map(s => { const dot = s.secret ? '••••••••' : '', m = h('span', 'name', dot), n = s.note && h('div', 'm name', s.note); if (n) { n.style.whiteSpace = 'pre-wrap'; n.hidden = true; }
+        return h('div', 'li key', h('div', 'g', h('b', 'name', s.name), n), h('span', 'val', s.user && [h('span', 'name', s.user), ib('copy', 'Copy user', () => copy(s.user, 'Username copied'))]), h('span', 'val', s.secret && [m, ib('copy', 'Copy password', () => copySecret(s.secret))]),
+          h('span', 'acts', ib('eye', 'Show or hide', () => { touch(); const on = m.dataset.on = m.dataset.on ? '' : '1'; m.textContent = on ? s.secret || '' : dot; if (n) n.hidden = !on; }), ib('pencil', 'Edit', () => editSecret(s)))); }))];
   },
 };
-const ICON = { Week: 'layout-dashboard', Projects: 'bot', Ideas: 'lightbulb', Posts: 'clapperboard', Documents: 'file-text', Dates: 'calendar-days', Goals: 'target', Review: 'list-checks', Locked: 'lock' };
 
 // ---- projects, posts ----
 const resume = s => `cd "${s.cwd}"; claude --resume ${s.id}`;
 function folder(f) {
-  const s = f.sessions[0], p = D.projects.find(x => x.folders?.includes(f.cwd)), sel = h('select', 'box', [['', 'Not in a project'], ...projects(), ['+', 'New project...']].map(([v, t]) => { const o = h('option', '', t); o.value = v; return o; }));
-  sel.value = p?.id || ''; sel.ariaLabel = 'Project for ' + f.name; sel.style.cssText = 'width:auto;margin:0';
+  const s = f.sessions[0], p = D.projects.find(x => x.folders?.includes(f.cwd)), sel = h('select', 'pick', [['', 'Not in a project'], ...projects(), ['+', 'New project...']].map(([v, t]) => { const o = h('option', '', t); o.value = v; return o; }));
+  sel.value = p?.id || ''; sel.ariaLabel = 'Project for ' + f.name;
   sel.onchange = () => { if (sel.value === '+') return editProject({ name: f.name, folders: [f.cwd] }); const to = sel.value; change(d => d.projects.forEach(x => { x.folders = (x.folders || []).filter(y => y !== f.cwd); if (x.id === to) x.folders.push(f.cwd); })); };
-  return h('div', '', h('div', 'li', h('div', 'g', h('b', '', f.name), h('div', 'm name', f.cwd)), shade(badge(f)), sel), f.sessions.filter((x, i) => !i || x.live).map(x => h('div', '', h('div', 'm', x.title ? 'Where you left off: ' + x.title : 'Where you left off', x.branch && x.branch !== 'HEAD' ? ', branch ' + x.branch : ''), h('div', 'prompt', x.prompt || 'No message yet'), x.agents.length > 0 && h('div', 'm', 'Agents: ' + x.agents.join(', ')), btn('lk', () => copy(resume(x), 'Copied. Paste it in PowerShell to continue.'), 'Copy continue command'))));
+  const cut = f.cwd.lastIndexOf(f.name), branch = x => x.branch && x.branch !== 'HEAD' ? x.branch : '';
+  return h('div', 'folder', h('div', 'row', h('div', 'g name', h('span', 'm', f.cwd.slice(0, cut)), f.cwd.slice(cut)), badge(f), sel),
+    f.sessions.filter((x, i) => !i || x.live).map(x => h('div', 'last', x.title && full(h('b', '', x.title), 'Where you left off'), !/^(main|master|)$/.test(branch(x)) && h('span', 'm', ' branch ' + branch(x)), full(h('div', 'prompt', x.prompt ? `\u201c${x.prompt}\u201d` : 'No message yet'), 'Where you left off' + (branch(x) && ', branch ' + branch(x))),
+      x.agents.length > 0 && h('div', 'm', 'Agents: ' + x.agents.join(', ')), btn('lk', () => copy(resume(x), 'Copied. Paste it in PowerShell to continue.'), 'Copy continue command'))));
 }
 const tick = (p, n, y) => change(d => {
   d.posts[p.id] = { ...d.posts[p.id], [n]: y }; const all = d.settings.platforms.every(x => d.posts[p.id][x]);
@@ -214,11 +238,12 @@ const copySecret = t => copy(t, 'Password copied. It clears in 30 seconds.').the
 
 // ---- shell ----
 const task = (title, project, key) => ({ id: key && !D.tasks.some(t => t.id === key) ? key : id(), title, project, col: 0, week: weekOf(today()), doneOn: '' });
-function go(v) { if (view === 'Locked' && v !== 'Locked') { open = null; clearTimeout(lockTimer); } view = v; render(); scrollTo(0, 0); }
-function dark(on) { document.documentElement.classList.toggle('d', on); try { localStorage.kaha = on ? 'd' : 'l'; } catch { /* private window */ } }
+function go(v) { if (view === 'Locked' && v !== 'Locked') { open = null; clearTimeout(lockTimer); } view = v; opened = Date.now(); render(); scrollTo(0, 0); }
+// Kaha starts dark. The light or dark button is remembered under a new name, because the old one was also written without a press.
+function dark(on) { document.documentElement.classList.toggle('l', !on); try { localStorage['kaha-look'] = on ? 'd' : 'l'; } catch { /* private window */ } }
 function backup() { const a = h('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(D, null, 1)], { type: 'application/json' })); a.download = `kaha-backup-${today()}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1e3); }
 function restore() { const f = h('input'); f.type = 'file'; f.accept = '.json'; f.onchange = async () => { try { const x = JSON.parse(await f.files[0].text()); if (!confirm('This replaces everything in Kaha with the backup. Continue?')) return; const r = await api('data', 'PUT', { ...x, rev: D.rev }); if (r.status === 409) throw new Error('Kaha changed in another tab. Try again.'); D = r.j; open = null; toast('Backup restored'); await load(); } catch (e) { toast('Could not restore: ' + e.message); } }; f.click(); }
-function settings() { const g = $('dialog'); g.className = ''; g.replaceChildren(h('h2', '', 'Settings'), h('p', 'm', 'Everything is saved on this PC, in the .kaha folder in your user folder. Keep a backup somewhere else too.'), h('div', 'row', btn('btn', () => { const on = !document.documentElement.classList.contains('d'); dark(on); g.close(); }, 'Light or dark'), btn('btn', restore, 'Restore'), btn('btn go', backup, 'Download backup'))); g.showModal(); }
+function settings() { const g = $('dialog'); g.className = ''; g.replaceChildren(h('h2', '', 'Settings'), h('p', 'm', 'Everything is saved on this PC, in the .kaha folder in your user folder. Keep a backup somewhere else too.'), h('div', 'row', btn('btn', () => { dark(document.documentElement.classList.contains('l')); g.close(); }, 'Light or dark'), btn('btn', restore, 'Restore'), btn('btn go', backup, 'Download backup'))); g.showModal(); }
 
 function addBar() {
   const q = h('form', 'add'), x = h('input'), g = h('button', 'go', 'Add'); x.id = 'txt'; x.autocomplete = 'off'; x.placeholder = 'Add anything'; x.ariaLabel = 'What to add';
@@ -237,15 +262,16 @@ function addBar() {
   };
   return q;
 }
-let bar = null, barKey = '';
+let bar = null, barKey = '', opened = Date.now();
 function render(fresh) {
   if (!D) return; const key = D.projects.map(p => p.id + p.name).join() + today();
-  const a = $('aside'), nav = Object.keys(V).map(n => { const e = btn('', () => go(n), ic(ICON[n]), n); if (n === view) e.ariaCurrent = 'page'; return e; }), set = btn('', settings, ic('settings'), 'Settings'); set.id = 'th';
-  const scroll = a.scrollLeft; a.replaceChildren(h('div', 'logo', 'kaha', h('i', '', '?')), ...nav, set); a.scrollLeft = scroll;
+  const n = $('nav'), tabs = Object.keys(V).map(t => { const e = btn('', () => go(t), t); e.dataset.t = t; if (t === view) e.ariaCurrent = 'page'; return e; }), set = btn('', settings, 'Settings'); set.id = 'set';
+  n.replaceChildren(h('div', 'logo', 'kaha', h('i', '', '?')), ...tabs, set);
   const typed = bar?.querySelector('#txt').value; if (!bar || fresh === true || key !== barKey) { bar = addBar(); barKey = key; if (typed && fresh !== true) bar.querySelector('#txt').value = typed; }
   const title = h('h1', '', view === 'Week' ? show(today(), { weekday: 'long', day: 'numeric', month: 'long' }) : view), had = document.activeElement?.id;
   let body; try { body = V[view]().flat(Infinity).filter(Boolean); } catch (e) { console.error(e); body = [h('p', 'err', 'This tab could not be shown: ' + e.message)]; }
-  $('main').replaceChildren(h('div', 'top', title, view !== 'Locked' && bar), ...body); if (had === 'txt') $('#txt').focus();
+  const m = $('main'); m.dataset.view = view; m.style.setProperty('--ago', opened - Date.now() + 'ms');
+  m.replaceChildren(h('div', 'top', title, view !== 'Locked' && bar), ...body); if (had === 'txt') $('#txt').focus();
 }
 async function load() {
   const [p, d, c] = await Promise.all([api('posts'), api('docs'), api('activity')]); posts = p.j; docs = d.j; act = c.j; render();
@@ -254,6 +280,6 @@ const busy = () => $('dialog').open || ['INPUT', 'SELECT', 'TEXTAREA'].includes(
 let day = today();
 setInterval(async () => { try { const c = (await api('activity')).j, same = JSON.stringify(c) === JSON.stringify(act) && day === today(); act = c; if (!same && !busy()) { day = today(); render(); } } catch { toast('Kaha stopped. Start it again on your PC.'); } }, 15000);
 addEventListener('focus', () => { if (D && !busy()) load().catch(() => {}); });
-let saved; try { saved = localStorage.kaha; } catch { /* private window */ }
-dark(saved ? saved === 'd' : matchMedia('(prefers-color-scheme: dark)').matches);
+let saved; try { saved = localStorage['kaha-look']; } catch { /* private window */ }
+dark(saved !== 'l');
 api('data').then(r => { D = r.j; render(); return load(); }).catch(e => { $('main').replaceChildren(h('p', 'err', 'Kaha could not start: ' + e.message)); });

@@ -9,6 +9,7 @@ import { activity } from './lib/claude.js';
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
 const PAGES = { '/': ['index.html', 'text/html; charset=utf-8'], '/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/dates.js': ['dates.js', 'text/javascript; charset=utf-8'], '/vault.js': ['vault.js', 'text/javascript; charset=utf-8'], '/style.css': ['style.css', 'text/css; charset=utf-8'], '/icons.js': ['icons.js', 'text/javascript; charset=utf-8'], '/onest.woff2': ['onest.woff2', 'font/woff2'] };
+PAGES['/vollkorn.woff2'] = ['vollkorn.woff2', 'font/woff2'];
 
 export function createApp({ dir, logs, runner = run }) {
   const store = new Store(dir);
