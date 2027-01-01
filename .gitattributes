@@ -1,0 +1,2 @@
+# Keep start.bat exactly as it is, so Windows can always run it
+*.bat -text
