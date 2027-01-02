@@ -35,12 +35,49 @@ test('next due date, late ones stay', () => {
   assert.equal(next({ date: '2026-12-30', done: [] }, '2027-01-01'), '2026-12-30');
   assert.equal(next({ date: '2026-12-30', done: ['2026-12-30'] }, '2027-01-01'), null);
   assert.equal(next({ date: '2026-12-05', repeat: 'month', done: ['2026-12-05'] }, '2027-01-01'), '2027-01-05');
+  const w = { date: '2026-11-06', repeat: 'week', done: [] };
+  assert.equal(next(w, '2027-01-02'), '2027-01-01'); assert.equal(next(w, '2027-01-07'), '2027-01-01'); assert.equal(next(w, '2027-01-08'), '2027-01-08');
+  assert.equal(next({ ...w, done: ['2027-01-01'] }, '2027-01-02'), '2027-01-08'); assert.equal(next({ date: '2026-12-01', repeat: 'day', done: [] }, '2027-01-02'), '2027-01-02');
 });
 test('store saves, refuses old copies and bad data', () => {
   const dir = tmp(), s = new Store(dir);
   assert.ok(s.save({ ...empty(), ideas: [{ id: 'a' }] })); assert.equal(s.data.rev, 1);
   assert.equal(s.save({ ...empty() }), false); assert.throws(() => s.save({ rev: 1 }));
   assert.equal(new Store(dir).data.ideas[0].id, 'a');
+});
+test('a damaged file opens the newest good copy, and nothing is thrown away', () => {
+  const dir = tmp(), file = path.join(dir, 'data.json'), old = path.join(dir, 'backups'), copy = (day, name) => fs.writeFileSync(path.join(old, day + '.json'), JSON.stringify({ ...empty(), rev: 5, ideas: [{ id: name }] }));
+  new Store(dir).save(empty()); fs.rmSync(old, { recursive: true }); fs.mkdirSync(old); fs.writeFileSync(file, '{"rev": 9, "tasks": [');
+  assert.throws(() => new Store(dir), /no good copy/); assert.equal(fs.readFileSync(file, 'utf8'), '{"rev": 9, "tasks": [');
+  copy('2027-01-02', 'older'); copy('2027-01-03', 'newer'); fs.writeFileSync(path.join(old, '2027-01-04.json'), Buffer.alloc(50));
+  const s = new Store(dir); assert.equal(s.data.ideas[0].id, 'newer'); assert.match(s.note, /3 January/);
+  assert.ok(fs.readdirSync(old).some(f => /^damaged-/.test(f) && fs.readFileSync(path.join(old, f), 'utf8') === '{"rev": 9, "tasks": ['));
+  assert.ok(s.save({ ...s.data, goals: [{ id: 'g' }] })); const again = new Store(dir); assert.equal(again.note, ''); assert.equal(again.data.goals[0].id, 'g');
+});
+test('restoring keeps a copy of what it replaces', () => {
+  const dir = tmp(), s = new Store(dir); s.save({ ...empty(), ideas: [{ id: 'today' }] }); s.save({ ...s.data, goals: [{ id: 'later today' }] });
+  assert.ok(s.save({ ...empty(), rev: s.data.rev }, true)); assert.equal(s.data.ideas.length, 0);
+  const kept = fs.readdirSync(path.join(dir, 'backups')).find(f => /^before-restore-[\d-]+\.json$/.test(f)); assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'backups', kept), 'utf8')).goals[0].id, 'later today');
+});
+test('second backup: one copy a day in the other folder, the last 30, never over a newer one', async () => {
+  const dir = tmp(), to = tmp(), s = new Store(dir), names = () => fs.readdirSync(to).sort(), day = new Date().toLocaleDateString('en-CA'), now = `kaha-${day}.json`, at = n => JSON.parse(fs.readFileSync(path.join(to, n), 'utf8'));
+  s.save({ ...empty(), ideas: [{ id: 'a' }] }); await s.spare(); assert.deepEqual(names(), []);
+  await assert.rejects(s.copyTo(path.join(to, 'nope')), /not found/); await assert.rejects(s.copyTo('.'), /not found/);
+  for (let i = 1; i <= 31; i++) fs.writeFileSync(path.join(to, `kaha-2020-01-${String(i).padStart(2, '0')}.json`), '{}');
+  fs.writeFileSync(path.join(to, 'kaha-backup-2020-01-01.json'), 'mine'); fs.writeFileSync(path.join(to, 'notes.txt'), 'mine');
+  s.save({ ...s.data, settings: { ...s.data.settings, backup: to } }); await s.spare();
+  assert.equal(at(now).ideas[0].id, 'a'); assert.equal(names().filter(n => /^kaha-\d/.test(n)).length, 30); assert.ok(names().includes('notes.txt') && names().includes('kaha-backup-2020-01-01.json') && !names().includes('kaha-2020-01-01.json'));
+  s.save({ ...s.data, goals: [{ id: 'g' }] }); await s.spare(); assert.equal(at(now).goals[0].id, 'g');
+  const t = new Store(dir); assert.equal(t.spared.rev, s.data.rev); assert.ok(t.spared.time > 0);
+  await new Store(tmp()).copyTo(to); assert.equal(at(names().find(n => n.includes('-kept-'))).goals[0].id, 'g'); assert.equal(at(now).goals.length, 0);
+  fs.rmSync(to, { recursive: true }); s.save({ ...s.data, ideas: [] }); await s.spare(); assert.match(s.spared.error, /not found/); assert.ok(s.spared.time > 0);
+  fs.mkdirSync(to); await s.spare(); assert.equal(s.spared.error, ''); assert.deepEqual(names(), [now]);
+});
+test('a damaged file also looks in the second folder', async () => {
+  const dir = tmp(), to = tmp(), s = new Store(dir), base = { ...empty(), settings: { ...empty().settings, backup: to } };
+  s.save(base); s.save({ ...s.data, ideas: [{ id: 'morning' }] }); s.save({ ...s.data, ideas: [{ id: 'evening' }] }); await s.spare();
+  const broken = () => fs.writeFileSync(path.join(dir, 'data.json'), '{"rev"'); broken(); assert.equal(new Store(dir).data.ideas[0].id, 'evening');
+  broken(); fs.rmSync(path.join(dir, 'backups'), { recursive: true }); assert.equal(new Store(dir).data.ideas[0].id, 'evening');
 });
 test('renamed post keeps its id, edited post does not', () => {
   const d = tmp(); fs.writeFileSync(path.join(d, 'a.mp4'), 'video one'); fs.writeFileSync(path.join(d, 'run.exe'), 'x');
@@ -71,6 +108,8 @@ test('locked tab: round trip, wrong password, changed text', async () => {
   const o = await vault.unlock('four random words here', v); assert.equal(o.items[0].secret, 'hunter-äé');
   await assert.rejects(vault.unlock('wrong', v));
   await assert.rejects(vault.unlock('four random words here', { ...v, ct: (v.ct[0] === 'A' ? 'B' : 'A') + v.ct.slice(1) }));
+  const newer = await vault.seal(k, [{ id: '1' }, { id: '2' }]); assert.equal((await vault.again(o.lock, newer)).length, 2); assert.equal(o.ct, v.ct);
+  await assert.rejects(vault.again(o.lock, await vault.seal(await vault.create('another master here'), []))); await assert.rejects(vault.again(o.lock, null));
   assert.notEqual((await vault.seal(k, [])).iv, v.iv); assert.equal(vault.password().length, 20);
 });
 test('server blocks other sites and streams video', async () => {
@@ -88,6 +127,9 @@ test('server blocks other sites and streams video', async () => {
     const m = await call('/media/' + p.id, { headers: { Range: 'bytes=2-4' } }); assert.deepEqual([m.code, m.b], [206, '234']);
     assert.equal((await call('/api/reveal/' + p.id, { method: 'POST' })).code, 200); assert.equal(ran.length, 1);
     assert.equal((await call('/api/open/' + '0'.repeat(40), { method: 'POST' })).code, 404);
+    const to = tmp(), copy = (folder, headers) => call('/api/backup', { method: 'POST', body: JSON.stringify({ folder }), headers });
+    assert.equal((await copy(to, { 'X-Kaha': '' })).code, 403); assert.equal((await copy('/no/such/folder')).code, 400); assert.equal((await copy(to)).code, 200); assert.equal(fs.readdirSync(to).length, 1);
+    assert.ok(JSON.parse((await call('/api/backup')).b).time > 0);
   } finally { app.close(); }
 });
 

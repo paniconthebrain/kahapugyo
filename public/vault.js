@@ -18,11 +18,16 @@ export async function create(master) {
   const salt = rnd(16);
   return { key: await makeKey(master, salt, ROUNDS), salt: b64(salt), rounds: ROUNDS };
 }
+const read = async (key, v) => JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: raw(v.iv), additionalData: AAD }, key, raw(v.ct))));
 // Throws when the master password is wrong or the saved text was changed.
 export async function unlock(master, v) {
   const key = await makeKey(master, raw(v.salt), v.rounds);
-  const text = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: raw(v.iv), additionalData: AAD }, key, raw(v.ct));
-  return { lock: { key, salt: v.salt, rounds: v.rounds }, items: JSON.parse(new TextDecoder().decode(text)) };
+  return { lock: { key, salt: v.salt, rounds: v.rounds }, items: await read(key, v), ct: v.ct };
+}
+// Reads a newer copy with the key that is already open. Throws when the master password was changed since.
+export async function again(lock, v) {
+  if (v?.salt !== lock.salt) throw new Error('The master password was changed.');
+  return read(lock.key, v);
 }
 export function password(n = 20) {
   const set = 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789!@#$%*-_=+', top = 256 - 256 % set.length;

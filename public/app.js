@@ -4,9 +4,11 @@ import * as vault from './vault.js';
 
 const COLORS = ['blue', 'orange', 'green', 'pink', 'yellow', 'purple'];
 const REPEAT = [['', 'Once'], ['week', 'Every week'], ['month', 'Every month'], ['nepali', 'Every Nepali month'], ['year', 'Every year']];
+const DAILY = ['day', 'Every day'];
 const COLS = ['To do', 'Doing', 'Done'];
 let D, view = 'Week', kind = 'Task', posts = { posts: [], error: '' }, docs = { docs: [], error: '' }, act = { found: true, folders: [] };
 let open = null, lockTimer = 0, saving = Promise.resolve();
+let note = '', noted = false, loaded = false, stale = false, failed = false, past = '', gone = null, spare = { time: 0, error: '' };
 
 const $ = s => document.querySelector(s);
 const id = () => crypto.randomUUID();
@@ -24,31 +26,52 @@ const tag = i => paint(h('span', 'tag', proj(i).name), proj(i).color);
 const time = t => t ? new Date('2000-01-01T' + t).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : '';
 const hd = (t, x) => h('div', 'hd', h('h2', '', t), h('span', 'm', x || ''));
 const stop = (c, n, count, ...k) => h('div', 'col ' + c, h('h2', '', n, h('span', 'm', count || '')), h('div', 'rail'), ...k);
-const empty = t => h('p', 'empty', t);
-let tt; const toast = t => { $('#toast').textContent = t; clearTimeout(tt); tt = setTimeout(() => $('#toast').textContent = '', 4000); };
+const empty = t => h('p', 'empty', t || '');
+let tt; const toast = (t, label, f) => { const e = $('#toast'), b = label && btn('lk', () => { e.replaceChildren(); f(); }, label); e.replaceChildren(t, ...(b ? [b] : [])); clearTimeout(tt); tt = setTimeout(() => e.replaceChildren(), b ? 10000 : 4000); return b; };
 const ago = t => { const m = Math.round((Date.now() - t) / 6e4); if (m < 60) return m < 2 ? 'Just now' : m + ' min ago'; const d = diff(new Date(t).toLocaleDateString('en-CA'), today()); return d === 0 ? Math.round(m / 60) + 'h ago' : d === 1 ? 'Yesterday' : d + ' days ago'; };
 
-async function api(path, method = 'GET', body) {
-  const r = await fetch('/api/' + path, { method, headers: { 'X-Kaha': '1' }, body: body && JSON.stringify(body) });
-  const j = await r.json(); if (!r.ok && r.status !== 409) throw new Error(j.error); return { status: r.status, j };
+const OFF = 'Kaha stopped. Start it again on your PC.';
+async function api(path, method = 'GET', body, more) {
+  const r = await fetch('/api/' + path, { method, headers: { 'X-Kaha': '1', ...more }, body: body && JSON.stringify(body) }).catch(() => { throw new Error(OFF); });
+  const j = await r.json(), n = r.headers.get('X-Kaha-Note'); if (n && !noted) note = decodeURIComponent(n);
+  if (!r.ok && r.status !== 409) throw new Error(j.error); return { status: r.status, j };
 }
 // Apply a change, show it, save it. If another tab saved first, redo the change on the newer data.
 const pending = [];
-function change(f) {
-  f(D); pending.push(f); render();
+function change(f) { f(D); pending.push(f); render(); return flush(); }
+function flush() {
+  let moved = false;
   saving = saving.then(async () => {
     for (let i = 0; i < 4 && pending.length; i++) {
       const sent = pending.length, r = await api('data', 'PUT', D);
       if (r.status === 200) { D.rev = r.j.rev; pending.splice(0, sent); return; }
-      D = r.j; pending.forEach(g => g(D));
+      D = r.j; pending.forEach(g => g(D)); moved = true;
     }
     if (pending.length) throw new Error('another Kaha tab keeps changing things. Close it and try again.');
-  }).then(() => render()).catch(e => toast('Not saved: ' + e.message));
+  }).then(() => { if (failed) { failed = false; toast('Saved'); } if (!moved) return; if (busy()) stale = true; else render(); })
+    .catch(e => { failed = true; toast(e.message === OFF ? 'Not saved yet. Start Kaha again and it will save.' : 'Not saved: ' + e.message); });
   return saving;
+}
+// Pick up what another Kaha tab saved. Says whether anything changed.
+async function sync() {
+  const look = saving.then(async () => { if (pending.length) return false; const r = await api('data'); if (pending.length || r.j.rev === D.rev) return false; D = r.j; return true; });
+  saving = look.catch(() => {}); const moved = await look.catch(() => false);
+  if (open && D.vault?.ct !== open.ct) { try { open = { ...open, items: await vault.again(open.lock, D.vault), ct: D.vault.ct }; if (view === 'Locked' && !$('dialog').open) render(); } catch { lock(); } }
+  return moved;
 }
 const find = (list, i) => D[list].find(x => x.id === i);
 const edit = (list, i, f) => change(d => { const x = d[list].find(y => y.id === i); if (x) f(x, d); });
-const remove = (list, i) => change(d => { d[list] = d[list].filter(x => x.id !== i); });
+// Makes a change and offers Undo for a while. Only what the change touched goes back, so anything done since then stays.
+function undoable(word, f) {
+  const was = structuredClone(D), back = []; change(f);
+  for (const l of ['projects', 'tasks', 'dates', 'goals', 'ideas']) was[l].forEach((x, i) => {
+    const y = D[l].find(z => z.id === x.id);
+    if (!y) return back.push(d => { if (!d[l].some(z => z.id === x.id)) d[l].splice(i, 0, structuredClone(x)); });
+    for (const k of Object.keys({ ...x, ...y })) { const now = JSON.stringify(y[k]); if (now !== JSON.stringify(x[k])) back.push(d => { const z = d[l].find(q => q.id === x.id); if (z && JSON.stringify(z[k]) === now) z[k] = structuredClone(x[k]); }); }
+  });
+  toast(word, 'Undo', () => change(d => back.forEach(g => g(d))));
+}
+const remove = (list, i) => undoable('Deleted', d => { d[list] = d[list].filter(x => x.id !== i); });
 
 // ---- dialog ----
 function ask(title, fields, save, del, label = 'Save') {
@@ -58,9 +81,9 @@ function ask(title, fields, save, del, label = 'Save') {
     if (Array.isArray(type)) { e = h('select', '', type.map(([v, t]) => { const o = h('option', '', t); o.value = v; return o; })); e.value = val ?? ''; }
     else if (type === 'area') { e = h('textarea'); e.value = val ?? ''; } else { e = h('input'); e.type = type || 'text'; e.value = val ?? ''; e.autocomplete = type === 'password' ? 'new-password' : 'off'; }
     inp[k] = e; return h('label', 'fl', name, e);
-  }), err, h('div', 'row', del && btn('btn bad', () => { if (confirm('Delete this? It cannot be undone.')) { g.close(); del(); } }, 'Delete'), btn('btn', () => g.close(), 'Cancel'), h('button', 'btn go', label)));
+  }), err, h('div', 'row', del && btn('btn bad', () => { if (confirm('Delete this?')) { g.close(); del(); } }, 'Delete'), btn('btn', () => g.close(), 'Cancel'), h('button', 'btn go', label)));
   f.onsubmit = async e => { e.preventDefault(); const v = Object.fromEntries(Object.entries(inp).map(([k, x]) => [k, x.type === 'password' || x.tagName === 'TEXTAREA' ? x.value : x.value.trim()])); const bad = await save(v, inp); if (bad) err.textContent = bad; else g.close(); };
-  g.replaceChildren(f); g.showModal(); return inp;
+  g.replaceChildren(f); if (g.open) Object.values(inp)[0].focus(); else g.showModal(); return inp;
 }
 $('dialog').onclose = () => { $('dialog').replaceChildren(); render(); };
 const projects = () => D.projects.map(p => [p.id, p.name]);
@@ -69,21 +92,26 @@ const editTask = t => ask('Edit task', [['title', 'Task', t.title], ['project', 
 const editIdea = x => ask('Edit idea', [['text', 'Idea', x.text, 'area'], ['project', 'Project', x.project, projects()], ['state', 'How is it?', x.state, ['Rough', 'Good', 'Dropped'].map(s => [s, s])]], v => { if (!v.text.trim()) return 'Write the idea first.'; edit('ideas', x.id, y => Object.assign(y, v)); }, () => remove('ideas', x.id));
 function editDate(d) {
   const isNew = !d.id;
-  ask(isNew ? 'Add a date' : 'Edit date', [['title', 'What', d.title], ['date', 'Date', d.date, 'date'], ['time', 'Time (optional)', d.time, 'time'], ['repeat', 'Repeat', d.repeat, REPEAT], ['project', 'Project', d.project, projects()]], v => {
+  ask(isNew ? 'Add a date' : 'Edit date', [['title', 'What', d.title], ['date', 'Date', d.date, 'date'], ['time', 'Time (optional)', d.time, 'time'], ['repeat', 'Repeat', d.repeat, d.repeat === 'day' ? [...REPEAT, DAILY] : REPEAT], ['project', 'Project', d.project, projects()]], v => {
     if (!v.title || !v.date) return 'It needs a name and a date.';
     if (v.repeat === 'nepali' && !toBS(v.date)) return 'Nepali months only work for dates from 2023 to early 2033.';
-    if (isNew) { const n = { id: id(), ...v, done: [] }; change(x => x.dates.push(n)); toast('Added to Dates'); } else edit('dates', d.id, x => Object.assign(x, v));
+    if (isNew) { const n = { id: id(), ...v, ...(d.early && { early: true }), done: [] }; change(x => x.dates.push(n)); toast('Added to Dates'); } else edit('dates', d.id, x => Object.assign(x, v));
   }, isNew ? null : () => remove('dates', d.id));
 }
+const tickDate = (d, s) => undoable('Done', x => { const y = x.dates.find(z => z.id === d.id); if (y) y.done = [...(y.done || []), s].slice(-60); });
 const editGoal = g => ask('Edit goal', [['title', 'Goal', g.title], ['steps', 'Steps, one on each line', g.steps.map(s => s.t).join('\n'), 'area']], v => {
   if (!v.title) return 'Write the goal first.';
-  edit('goals', g.id, x => { const old = new Map(x.steps.map(s => [s.t, s.done])); x.title = v.title; x.steps = v.steps.split('\n').map(s => s.trim()).filter(Boolean).map(t => ({ t, done: !!old.get(t) })); });
+  // A step keeps its tick when it moves, or when only its wording changes.
+  edit('goals', g.id, x => {
+    const lines = v.steps.split('\n').map(s => s.trim()).filter(Boolean), old = [...x.steps], same = lines.map(t => { const i = old.findIndex(s => s?.t === t); return i < 0 ? null : old.splice(i, 1, null)[0]; });
+    x.title = v.title; x.steps = lines.map((t, i) => ({ t, done: !!(same[i] || old[i])?.done }));
+  });
 }, () => remove('goals', g.id));
 function editProject(p = {}) {
   ask(p.id ? 'Edit project' : 'New project', [['name', 'Name', p.name], ['color', 'Colour', p.color || COLORS[D.projects.length % 6], COLORS.map(c => [c, c[0].toUpperCase() + c.slice(1)])], ['next', 'Next step', p.next]], v => {
     if (!v.name) return 'Give it a name.';
     if (p.id) edit('projects', p.id, x => Object.assign(x, v)); else { const n = { id: id(), folders: p.folders || [], ...v }; change(d => d.projects.push(n)); }
-  }, p.id && D.projects.length > 1 ? () => change(d => { d.projects = d.projects.filter(x => x.id !== p.id); const to = d.projects[0].id; for (const l of ['tasks', 'dates', 'ideas']) d[l].forEach(x => { if (x.project === p.id) x.project = to; }); }) : null);
+  }, p.id && D.projects.length > 1 ? () => undoable('Deleted', d => { d.projects = d.projects.filter(x => x.id !== p.id); const to = d.projects[0].id; for (const l of ['tasks', 'dates', 'ideas']) d[l].forEach(x => { if (x.project === p.id) x.project = to; }); }) : null);
 }
 const pickFolder = (key, title) => ask(title, [['f', 'Folder path on this PC', D.settings[key]]], async v => { await change(d => { d.settings[key] = v.f.replace(/^["']|["']$/g, ''); }); await load(); });
 const pickPlatforms = () => ask('Platforms', [['p', 'One on each line', D.settings.platforms.join('\n'), 'area']], v => { const l = [...new Set(v.p.split('\n').map(s => s.trim()).filter(Boolean))]; if (!l.length) return 'Keep at least one.'; change(d => { d.settings.platforms = l; }); });
@@ -105,7 +133,7 @@ function goal(g) {
   const n = g.steps.filter(s => s.done).length, nx = g.steps.find(s => !s.done), road = full(h('div', 'steps', g.steps.map(s => h('i', s.done ? 'on' : ''))), g.steps.length ? `${n} of ${g.steps.length} steps` : 'No steps yet');
   road.role = 'img'; road.ariaLabel = road.title;
   return h('div', 'goal', h('div', 'r', h('b', '', g.title), ib('pencil', 'Edit goal', () => editGoal(g))), road,
-    h('div', 'r nx', nx ? [ib('circle-check', 'Step done', () => edit('goals', g.id, x => { const s = x.steps.find(y => !y.done); if (s) s.done = true; })), h('span', 'm', nx.t)] : g.steps.length ? h('span', 'm', 'All done') : btn('lk', () => editGoal(g), 'Add steps')));
+    h('div', 'r nx', nx ? [ib('circle-check', 'Step done', () => undoable('Step done', d => { const s = d.goals.find(x => x.id === g.id)?.steps.find(y => !y.done); if (s) s.done = true; })), h('span', 'm', nx.t)] : g.steps.length ? h('span', 'm', 'All done') : btn('lk', () => editGoal(g), 'Add steps')));
 }
 const left = p => D.settings.platforms.filter(n => !D.posts[p.id]?.[n]);
 const dots = p => full(h('span', 'dots', D.settings.platforms.map(n => h('i', D.posts[p.id]?.[n] ? 'on' : ''))), left(p).join(', ') + ' left');
@@ -124,24 +152,33 @@ function hill(days, now) {
   list.style.gridTemplateColumns = days.map((e, i) => `minmax(0,${i === now ? 2.5 : 1}fr)`).join(' '); road.append(list); return road;
 }
 
+// Under Today: today's own dates, then the ones you missed, then papers that expire within a month. Later days show their own dates.
+const due = (d, s, now) => { const n = diff(now, s); return h('div', 'due', ib('circle-check', 'Done', () => tickDate(d, s)), paint(btn('ev', () => editDate(d), d.title, ' ', (n !== 0 || d.time) && h('small', n < 0 ? 'late' : '', n < -1 ? `${-n} days ago` : n < 0 ? 'yesterday' : n > 1 ? `in ${n} days` : n ? 'tomorrow' : time(d.time))), proj(d.project).color)); };
+function waiting(now, end) {
+  const l = D.dates.map(d => [d, next(d, now)]).filter(x => x[1]).sort((a, b) => a[1].localeCompare(b[1]));
+  const missed = l.filter(x => x[1] < now).reverse(), soon = l.filter(([d, s]) => s > end && diff(now, s) <= 30 && (d.early || /\bexpir/i.test(d.title)));
+  const some = [...missed.slice(0, 2), ...soon.slice(0, 1)], more = missed.length + soon.length - some.length;
+  return [some.map(([d, s]) => due(d, s, now)), more > 0 && btn('lk', () => go('Dates'), `${more} more`)];
+}
+
 const V = {
   Week() {
     const now = today(), w = weekOf(now), week = [], list = board(), main = D.today.date === now && list.find(t => t.id === D.today.task);
     for (let i = 0; i < 7; i++) {
-      const s = add(w, i), t = s === now, b = toBS(s);
+      const s = add(w, i), t = s === now, b = toBS(s), own = s < now ? [] : D.dates.filter(d => falls(d, s) && !(d.done || []).includes(s)).sort((a, z) => (a.time || '').localeCompare(z.time || ''));
       const e = h('li', t ? 'now' : '', h('div', 'n', +s.slice(8)), h('div', 'm', t ? 'Today' : show(s, { weekday: 'short' }), b && ` · ${b.d} ${MONTHS[b.m].slice(0, 3)}`),
         t && (main ? btn('focus', () => editTask(main), main.title) : h('p', 'focus', 'Drop one task here')),
-        D.dates.filter(d => falls(d, s) && !(d.done || []).includes(s)).sort((a, z) => (a.time || '').localeCompare(z.time || '')).map(d => paint(btn('ev', () => editDate(d), d.title, d.time && h('small', '', time(d.time))), proj(d.project).color)));
+        own.map(d => t ? due(d, s, now) : paint(btn('ev', () => editDate(d), d.title, ' ', d.time && h('small', '', time(d.time))), proj(d.project).color)), t && waiting(now, add(w, 6)));
       week.push(t ? drop(e, x => change(d => { d.today = { date: now, task: x.id }; const y = d.tasks.find(z => z.id === x.id); if (y?.col === 2) { y.col = 0; y.doneOn = ''; } })) : e);
     }
     const stuck = D.tasks.filter(t => t.col < 2 && late(t) >= 3), fri = new Date(now + 'T12:00').getDay() === 5, carried = list.filter(t => t.col < 2 && late(t) > 0).length, todo = posts.posts.filter(p => left(p).length);
     const lanes = h('div', 'cols', COLS.map((n, i) => { const l = list.filter(t => t.col === i); return drop(stop(['', 'going', 'lit'][i], n, l.length, l.map(card), !l.length && !i && empty('Add your first task in the box at the top.')), t => move(t.id, i)); }));
     full(lanes.querySelector('h2'), `${list.filter(t => t.col < 2).length} open${carried ? `, ${carried} carried over` : ''}`);
-    return [(fri || stuck.length > 0) && h('p', 'note', stuck.length ? `${stuck.length} ${stuck.length > 1 ? 'tasks' : 'task'} waiting 3 weeks or more` : 'It\'s Friday', btn('lk', () => go('Review'), 'Open review')), hill(week, diff(w, now)),
+    return [(fri || stuck.length > 0) && h('p', 'note', stuck.length ? `${stuck.length} ${stuck.length > 1 ? 'tasks' : 'task'} waiting 3 weeks or more` : 'It\'s Friday', btn('lk', () => go('Review'), 'Open review')), D.settings.backup && spare.error && Date.now() - spare.time > 2592e5 && h('p', 'note', 'Your second backup is not working', btn('lk', settings, 'Open settings')), hill(week, diff(w, now)),
       lanes,
       h('div', 'part', h('h2', '', 'Goals'), D.goals.length ? h('div', 'goals', D.goals.map(goal)) : empty('Pick Goal in the top box to add one.')),
       h('div', 'part two', h('div', '', h('h2', '', 'Last worked on'), act.folders.slice(0, 3).map(f => h('div', 'li', h('div', 'g', h('b', '', fname(f)), h('div', 'm cut', f.sessions[0].title || f.sessions[0].prompt)), badge(f))), !act.folders.length && empty('Your Claude Code projects show up here.')),
-        h('div', '', h('h2', '', 'Still to post', todo.length > 3 && h('span', 'm', todo.length)), todo.slice(0, 3).map(p => h('div', 'li', full(h('b', 'g cut', p.name), p.name), dots(p), ib('arrow-right', 'Go to Posts', () => go('Posts')))), !todo.length && empty(D.settings.folder ? 'Everything is posted.' : 'Pick your posts folder in the Posts tab.')))];
+        h('div', '', h('h2', '', 'Still to post', todo.length > 3 && h('span', 'm', todo.length)), todo.slice(0, 3).map(p => h('div', 'li', full(h('b', 'g cut', p.name), p.name), dots(p), ib('arrow-right', 'Go to Posts', () => go('Posts')))), !todo.length && empty(!D.settings.folder ? 'Pick your posts folder in the Posts tab.' : posts.error ? 'Your posts folder was not found on this PC.' : posts.posts.length ? 'Everything is posted.' : loaded && 'Your posts folder is empty.')))];
   },
   Projects() {
     const loose = act.folders.filter(f => !D.projects.some(p => p.folders?.includes(f.cwd)));
@@ -153,7 +190,7 @@ const V = {
   Posts() {
     const bar = h('div', 'bar', h('span', 'm name', D.settings.folder || 'No folder picked yet'), btn('btn' + (D.settings.folder ? '' : ' go'), () => pickFolder('folder', 'Posts folder'), D.settings.folder ? 'Change folder' : 'Pick folder'), btn('btn', pickPlatforms, 'Platforms'), D.settings.folder && btn('btn', load, 'Check again'));
     const l = [...posts.posts].sort((a, b) => (left(b).length > 0) - (left(a).length > 0) || b.time - a.time);
-    return [bar, posts.error && h('p', 'err', posts.error), D.settings.folder && !posts.error && !l.length && empty('No videos or images in this folder yet.'), h('div', 'grid', l.map(p => {
+    return [bar, posts.error && h('p', 'err', posts.error), D.settings.folder && loaded && !posts.error && !l.length && empty('No videos or images in this folder yet.'), h('div', 'grid', l.map(p => {
       const th = btn('th', () => play(p), p.kind === 'image' ? Object.assign(new Image(), { src: '/media/' + p.id, alt: '', loading: 'lazy' }) : Object.assign(h('video'), { src: '/media/' + p.id + '#t=0.5', preload: 'metadata', muted: true })); th.ariaLabel = 'View ' + p.name;
       const has = D.tasks.some(t => t.post === p.id && t.col < 2);
       return h('div', '', h('div', 'pic', th, h('span', 'acts', left(p).length > 0 && !has && ib('arrow-right', 'Do this week', () => change(d => d.tasks.push({ ...task(`Post ${p.name} everywhere`, d.projects[0].id, 't' + p.id + Date.now()), post: p.id }))), ib('square-arrow-out-up-right', 'Open', () => launch('open', p)), ib('folder', 'Show in folder', () => launch('reveal', p)))),
@@ -161,28 +198,34 @@ const V = {
     }))];
   },
   Documents() {
-    return [h('div', 'bar', h('span', 'm name', D.settings.docs || 'Pick the folder where you keep your documents. They stay where they are.'), btn('btn' + (D.settings.docs ? '' : ' go'), () => pickFolder('docs', 'Documents folder'), D.settings.docs ? 'Change folder' : 'Pick folder'), D.settings.docs && btn('btn', load, 'Check again')), docs.error && h('p', 'err', docs.error), D.settings.docs && !docs.error && !docs.docs.length && empty('No documents in this folder yet.'),
-      h('div', 'list', docs.docs.map(p => h('div', 'li', h('b', 'g name', sub(p), p.name), h('span', 'm', ago(p.time)), h('span', 'acts', ib('square-arrow-out-up-right', 'Open', () => launch('open', p)), ib('folder', 'Show in folder', () => launch('reveal', p)), ib('calendar-clock', 'Add expiry date', () => editDate({ title: p.name.replace(/\.\w+$/, '') + ' expires', date: '', project: D.projects[0].id }))))))];
+    return [h('div', 'bar', h('span', 'm name', D.settings.docs || 'Pick the folder where you keep your documents. They stay where they are.'), btn('btn' + (D.settings.docs ? '' : ' go'), () => pickFolder('docs', 'Documents folder'), D.settings.docs ? 'Change folder' : 'Pick folder'), D.settings.docs && btn('btn', load, 'Check again')), docs.error && h('p', 'err', docs.error), D.settings.docs && loaded && !docs.error && !docs.docs.length && empty('No documents in this folder yet.'),
+      h('div', 'list', docs.docs.map(p => h('div', 'li', h('b', 'g name', sub(p), p.name), h('span', 'm', ago(p.time)), h('span', 'acts', ib('square-arrow-out-up-right', 'Open', () => launch('open', p)), ib('folder', 'Show in folder', () => launch('reveal', p)), ib('calendar-clock', 'Add expiry date', () => editDate({ title: p.name.replace(/\.\w+$/, '') + ' expires', date: '', project: D.projects[0].id, early: true }))))))];
   },
   Dates() {
     const now = today(), l = D.dates.map(d => [d, next(d, now)]).filter(x => x[1]).sort((a, b) => (a[1] + (a[0].time || '')).localeCompare(b[1] + (b[0].time || '')));
     return [!l.length && empty('Nothing coming up. Pick Date in the top box to add a visit, a bill or your salary day.'), h('div', 'list trail', l.map(([d, s]) => {
       const b = toBS(s), n = diff(now, s);
-      return h('div', 'li' + (n === 0 ? ' on' : ''), h('div', 'dt', h('strong', '', +s.slice(8)), show(s, { month: 'short' })), paint(h('i', 'dot'), proj(d.project).color), h('div', 'g', h('b', 'name', d.title), h('div', 'm', [show(s, { weekday: 'long' }), time(d.time), b && `${b.d} ${MONTHS[b.m]}`, d.repeat && REPEAT.find(r => r[0] === d.repeat)?.[1]].filter(Boolean).join(', '))),
+      return h('div', 'li' + (n === 0 ? ' on' : ''), h('div', 'dt', h('strong', '', +s.slice(8)), show(s, { month: 'short' })), paint(h('i', 'dot'), proj(d.project).color), h('div', 'g', h('b', 'name', d.title), h('div', 'm', [show(s, { weekday: 'long' }), time(d.time), b && `${b.d} ${MONTHS[b.m]}`, d.repeat && [...REPEAT, DAILY].find(r => r[0] === d.repeat)?.[1]].filter(Boolean).join(', '))),
         h('span', n < 0 ? 'late' : n === 0 ? 'live' : 'm', n < 0 ? 'Late' : n === 0 ? 'Today' : n === 1 ? 'Tomorrow' : `In ${n} days`),
-        h('span', 'acts', ib('calendar-plus', 'Add to Google Calendar', () => window.open(gcal(d, s), '_blank', 'noopener')), ib('pencil', 'Edit', () => editDate(d)), ib('check', 'Done', () => edit('dates', d.id, x => { x.done = [...(x.done || []), s].slice(-60); }))));
+        h('span', 'acts', ib('calendar-plus', 'Add to Google Calendar', () => window.open(gcal(d, s), '_blank', 'noopener')), ib('pencil', 'Edit', () => editDate(d)), ib('check', 'Done', () => tickDate(d, s))));
     }))];
   },
   Goals() { return [h('div', 'goals big', D.goals.map(goal)), !D.goals.length && empty('Pick Goal in the top box to add one. Small steps work best.')]; },
   Review() {
-    const w = weekOf(today()), done = D.tasks.filter(t => t.col === 2 && weekOf(t.doneOn || t.week) === w), opn = D.tasks.filter(t => t.col < 2).sort((a, b) => late(b) - late(a));
-    return [hd('Done this week', done.length), h('div', 'list trail', done.map(t => h('div', 'li on', h('i', 'dot'), h('b', 'g name', t.title), tag(t.project)))), !done.length && empty('Nothing finished yet this week.'), hd('Still open', opn.length),
-      h('div', 'list trail open', opn.map(t => h('div', 'li', h('i', 'dot'), h('b', 'g name', t.title), late(t) > 0 ? since(late(t)) : h('span'), tag(t.project), h('span', 'row', late(t) >= 3 && btn('btn', () => edit('tasks', t.id, x => { x.week = weekOf(today()); }), 'I\'ll do it'), btn('btn bad', () => edit('tasks', t.id, x => { x.col = 3; }), 'Drop'))))), !opn.length && empty('Nothing left open.')];
+    // A done or dropped task belongs to the week it was done or dropped in. The arrows skip weeks with nothing in them.
+    const now = weekOf(today()), w = past || now, when = t => weekOf((t.col === 3 ? t.droppedOn : t.doneOn) || t.week), old = D.tasks.filter(t => t.col > 1), of = c => old.filter(t => t.col === c && when(t) === w), done = of(2), drops = of(3), opn = past ? [] : D.tasks.filter(t => t.col < 2).sort((a, b) => late(b) - late(a));
+    const weeks = [...new Set(old.map(when)), now].filter(x => x <= now).sort(), before = weeks.filter(x => x < w).pop(), after = weeks.find(x => x > w), end = add(w, 6), day = s => show(s, { day: 'numeric', month: 'long' });
+    const name = !past ? 'this week' : w === add(now, -7) ? 'last week' : `${w.slice(5, 7) === end.slice(5, 7) ? +w.slice(8) : day(w)} – ${day(end)}${diff(w, now) > 300 ? ' ' + end.slice(0, 4) : ''}`;
+    const step = (n, label, x) => { const e = ib(n, label, () => { past = x === now ? '' : x; render(); }); if (!x) e.style.visibility = 'hidden'; return e; };
+    return [h('div', 'hd', h('h2', '', 'Done ' + name), h('span', 'm', done.length || ''), h('span', 'step', step('arrow-left', 'Earlier week', before), step('arrow-right', 'Later week', after))),
+      h('div', 'list trail', done.map(t => h('div', 'li on', h('i', 'dot'), h('b', 'g name', t.title), tag(t.project)))), !done.length && empty(past ? 'Nothing was finished that week.' : 'Nothing finished yet this week.'), !past && hd('Still open', opn.length),
+      h('div', 'list trail open', opn.map(t => h('div', 'li', h('i', 'dot'), h('b', 'g name', t.title), late(t) > 0 ? since(late(t)) : h('span'), tag(t.project), h('span', 'row', late(t) >= 3 && btn('btn', () => edit('tasks', t.id, x => { x.week = weekOf(today()); }), 'I\'ll do it'), btn('btn bad', () => undoable('Dropped', d => { const x = d.tasks.find(y => y.id === t.id); if (x) { x.col = 3; x.droppedOn = today(); } }), 'Drop'))))), !past && !opn.length && empty('Nothing left open.'),
+      drops.length > 0 && [hd('Dropped', drops.length), h('div', 'list trail open', drops.map(t => h('div', 'li', h('i', 'dot'), h('b', 'g name off', t.title), h('span'), tag(t.project), h('span', 'row', btn('btn', () => edit('tasks', t.id, x => { x.col = 0; x.week = weekOf(today()); x.droppedOn = ''; }), 'Bring back')))))]];
   },
   Locked() {
     if (!D.vault) return [empty('For passwords and personal details. One master password opens it. If you forget that, nobody can open it again.'), btn('btn go', () => setMaster(false), 'Set a master password')];
     if (!open) { const f = h('form', 'row'), i = h('input', 'box'), e = h('p', 'err'); i.type = 'password'; i.id = 'master'; i.ariaLabel = 'Master password'; i.placeholder = 'Master password'; e.setAttribute('role', 'alert');
-      f.append(i, h('button', 'btn go', 'Unlock')); f.onsubmit = async x => { x.preventDefault(); e.textContent = 'Opening...'; try { open = await vault.unlock(i.value, D.vault); touch(); render(); } catch { e.textContent = 'That master password is not right.'; i.select(); } }; return [f, e]; }
+      f.append(i, h('button', 'btn go', 'Unlock')); f.onsubmit = async x => { x.preventDefault(); e.textContent = 'Opening...'; await sync(); try { open = await vault.unlock(i.value, D.vault); touch(); render(); } catch { e.textContent = 'That master password is not right.'; i.select(); } }; return [f, e]; }
     return [h('div', 'bar', h('span', 'm', 'Locks by itself after 5 minutes without use.'), btn('btn go', () => editSecret(), 'Add to Locked'), btn('btn', () => setMaster(true), 'Change master password'), btn('btn', lock, 'Lock now')), !open.items.length && empty('Nothing here yet. Add a login, or a note with your details.'),
       h('div', 'list', [...open.items].sort((a, b) => a.name.localeCompare(b.name)).map(s => { const dot = s.secret ? '••••••••' : '', m = h('span', 'name', dot), n = s.note && h('div', 'm name', s.note); if (n) { n.style.whiteSpace = 'pre-wrap'; n.hidden = true; }
         return h('div', 'li key', h('div', 'g', h('b', 'name', s.name), n), h('span', 'val', s.user && [h('span', 'name', s.user), ib('copy', 'Copy user', () => copy(s.user, 'Username copied'))]), h('span', 'val', s.secret && [m, ib('copy', 'Copy password', () => copySecret(s.secret))]),
@@ -207,43 +250,69 @@ const tick = (p, n, y) => change(d => {
 });
 const launch = (how, p) => api(`${how}/${p.id}`, 'POST').then(() => toast(how === 'open' ? 'Opening the file' : 'Opening the folder')).catch(e => toast(e.message));
 function play(p) { const g = $('dialog'); g.className = 'big'; const v = p.kind === 'image' ? Object.assign(new Image(), { src: '/media/' + p.id, alt: p.name }) : Object.assign(h('video'), { src: '/media/' + p.id, controls: true, autoplay: true }); v.className = 'view'; const m = h('p', 'err'); v.onerror = () => { m.textContent = 'The browser can\'t play this type. Use Open instead.'; }; g.replaceChildren(h('h2', 'name', p.name), v, m, h('div', 'row', btn('btn', () => launch('open', p), 'Open'), btn('btn', () => launch('reveal', p), 'Show in folder'), btn('btn go', () => g.close(), 'Close'))); g.showModal(); }
-const copy = (t, m) => navigator.clipboard.writeText(t).then(() => toast(m), () => toast('Could not copy'));
+let clip = 0, copied = false;
+const copy = (t, m) => { clearTimeout(clip); clip = 0; copied = false; return navigator.clipboard.writeText(t).then(() => { toast(m); return true; }, () => toast('Could not copy')); };
 function gcal(d, s) {
   const c = x => x.replaceAll('-', ''), q = new URLSearchParams({ action: 'TEMPLATE', text: d.title });
   if (d.time) { const a = new Date(`${s}T${d.time}`), f = x => x.toISOString().replace(/[-:]|\.\d+/g, ''); q.set('dates', `${f(a)}/${f(new Date(+a + 36e5))}`); } else q.set('dates', `${c(s)}/${c(add(s, 1))}`);
-  const r = { week: 'WEEKLY', month: 'MONTHLY', year: 'YEARLY' }[d.repeat]; if (r) q.set('recur', 'RRULE:FREQ=' + r);
+  const r = { day: 'DAILY', week: 'WEEKLY', month: 'MONTHLY', year: 'YEARLY' }[d.repeat]; if (r) q.set('recur', 'RRULE:FREQ=' + r);
   return 'https://calendar.google.com/calendar/render?' + q;
 }
 
 // ---- locked tab ----
-function lock() { open = null; clearTimeout(lockTimer); if ($('dialog').open && view === 'Locked') $('dialog').close(); render(); }
+// Once it is locked, a deleted login can no longer be brought back.
+function shut() { open = null; gone?.remove(); gone = null; clearTimeout(lockTimer); }
+function lock() { shut(); if ($('dialog').open && view === 'Locked') $('dialog').close(); render(); }
 function touch() { if (!open) return; clearTimeout(lockTimer); lockTimer = setTimeout(lock, 3e5); }
 ['pointerdown', 'keydown'].forEach(e => addEventListener(e, touch));
-async function saveVault(items, k = open.lock) { const sealed = await vault.seal(k, items); open = { lock: k, items }; touch(); await change(d => { d.vault = sealed; }); }
+// The change is always made on the newest saved copy, so two Kaha tabs can't undo each other. Gives back a message when it can't.
+async function saveVault(f, k) {
+  await sync(); if (!open && (!k || D.vault)) return 'It is locked. Close this, unlock it and try again.';
+  const was = open, old = D.vault?.ct, lock = k || open.lock, items = f(open?.items || []), sealed = await vault.seal(lock, items);
+  open = { lock, items, ct: sealed.ct }; touch();
+  await change(d => {
+    if (d.vault?.ct === old) d.vault = sealed;
+    else if (d.vault?.ct !== sealed.ct) { open = was; setTimeout(async () => { const bad = await saveVault(f, k); if (bad) toast('Not saved: ' + bad); }); }
+  });
+}
 function setMaster(had) {
   ask(had ? 'Change master password' : 'Set a master password', [['a', 'Master password, 12 characters or more', '', 'password'], ['b', 'Type it again', '', 'password']], async v => {
     if (v.a.length < 12) return 'Use at least 12 characters. A few random words work well.'; if (v.a !== v.b) return 'The two don\'t match.';
-    if (had && !open) return 'It locked. Unlock it and try again.';
-    await saveVault(had ? open.items : [], await vault.create(v.a)); toast('Saved. Write it on paper and keep it somewhere safe.');
+    const bad = await saveVault(x => x, await vault.create(v.a)); if (bad) return bad; toast('Saved. Write it on paper and keep it somewhere safe.');
   });
 }
 function editSecret(s) {
-  const i = ask(s ? 'Edit' : 'Add to Locked', [['name', 'Name', s?.name], ['user', 'Username or email', s?.user], ['secret', 'Password', s?.secret, 'password'], ['note', 'Notes or details', s?.note, 'area']], async v => {
-    if (!v.name) return 'Give it a name.'; if (!open) return 'It locked. Unlock it and try again.';
-    await saveVault(s ? open.items.map(x => x.id === s.id ? { ...x, ...v } : x) : [...open.items, { id: id(), ...v }]);
-  }, s && (() => open && saveVault(open.items.filter(x => x.id !== s.id))));
+  const key = s?.id || id(), i = ask(s ? 'Edit' : 'Add to Locked', [['name', 'Name', s?.name], ['user', 'Username or email', s?.user], ['secret', 'Password', s?.secret, 'password'], ['note', 'Notes or details', s?.note, 'area']], async v => {
+    if (!v.name) return 'Give it a name.';
+    return saveVault(l => l.some(x => x.id === key) ? l.map(x => x.id === key ? { ...x, ...v } : x) : [...l, { id: key, ...v }]);
+  }, s && (async () => {
+    let was; const bad = await saveVault(l => { was = l.find(x => x.id === key) || was; return l.filter(x => x.id !== key); }); if (bad) return toast('Not saved: ' + bad);
+    gone = toast('Deleted', 'Undo', async () => { const no = await saveVault(l => l.some(x => x.id === key) ? l : [...l, was]); if (no) toast('Not saved: ' + no); else render(); });
+  }));
   i.secret.parentElement.after(btn('lk', () => { i.secret.value = vault.password(); i.secret.type = 'text'; }, 'Make a strong one'), btn('lk', () => { i.secret.type = i.secret.type === 'text' ? 'password' : 'text'; }, 'Show or hide'), h('p', '', ' '));
 }
-const copySecret = t => copy(t, 'Password copied. It clears in 30 seconds.').then(() => setTimeout(() => navigator.clipboard.writeText('').catch(() => {}), 3e4));
+// A page may only touch the clipboard while its window is in front. Once you go elsewhere to paste, Kaha can't clear it from behind, so it offers to when you come back.
+const wipe = () => { clip = 0; return navigator.clipboard.writeText('').then(() => toast('Copied password cleared'), () => { copied = true; }); };
+const copySecret = t => copy(t, 'Password copied. Come back here to clear it.').then(ok => { if (ok) clip = setTimeout(wipe, 3e4); });
+addEventListener('blur', () => { if (clip) { clearTimeout(clip); clip = 0; copied = true; } });
 
 // ---- shell ----
 const task = (title, project, key) => ({ id: key && !D.tasks.some(t => t.id === key) ? key : id(), title, project, col: 0, week: weekOf(today()), doneOn: '' });
-function go(v) { if (view === 'Locked' && v !== 'Locked') { open = null; clearTimeout(lockTimer); } view = v; opened = Date.now(); render(); scrollTo(0, 0); }
+function go(v) { if (view === 'Locked' && v !== 'Locked') shut(); past = ''; view = v; opened = Date.now(); render(); scrollTo(0, 0); }
 // Kaha starts dark. The light or dark button is remembered under a new name, because the old one was also written without a press.
 function dark(on) { document.documentElement.classList.toggle('l', !on); try { localStorage['kaha-look'] = on ? 'd' : 'l'; } catch { /* private window */ } }
 function backup() { const a = h('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(D, null, 1)], { type: 'application/json' })); a.download = `kaha-backup-${today()}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1e3); }
-function restore() { const f = h('input'); f.type = 'file'; f.accept = '.json'; f.onchange = async () => { try { const x = JSON.parse(await f.files[0].text()); if (!confirm('This replaces everything in Kaha with the backup. Continue?')) return; const r = await api('data', 'PUT', { ...x, rev: D.rev }); if (r.status === 409) throw new Error('Kaha changed in another tab. Try again.'); D = r.j; open = null; toast('Backup restored'); await load(); } catch (e) { toast('Could not restore: ' + e.message); } }; f.click(); }
-function settings() { const g = $('dialog'); g.className = ''; g.replaceChildren(h('h2', '', 'Settings'), h('p', 'm', 'Everything is saved on this PC, in the .kaha folder in your user folder. Keep a backup somewhere else too.'), h('div', 'row', btn('btn', () => { dark(document.documentElement.classList.contains('l')); g.close(); }, 'Light or dark'), btn('btn', restore, 'Restore'), btn('btn go', backup, 'Download backup'))); g.showModal(); }
+function restore() { const f = h('input'); f.type = 'file'; f.accept = '.json'; f.onchange = async () => { try { const x = JSON.parse(await f.files[0].text()); if (!confirm('This replaces everything in Kaha with the backup. Continue?')) return; const r = await api('data', 'PUT', { ...x, rev: D.rev }, { 'X-Kaha-Restore': '1' }); if (r.status === 409) throw new Error('Kaha changed in another tab. Try again.'); D = r.j; shut(); await load(); toast('Backup restored. What you had before is in .kaha/backups.'); } catch (e) { toast('Could not restore: ' + e.message); } }; f.click(); }
+const pickSpare = () => ask('Second backup', [['f', 'Folder path, in Google Drive or on a USB stick for example', D.settings.backup]], async v => {
+  const f = v.f.replace(/^["']|["']$/g, ''); if (f) try { spare = (await api('backup', 'POST', { folder: f })).j; } catch (e) { return e.message; }
+  await change(d => { d.settings.backup = f; }); toast(f ? 'Copied. Kaha puts a new copy there every day.' : 'Second backup is off');
+});
+async function settings() {
+  const g = $('dialog'), to = D.settings.backup; if (to) spare = (await api('backup').catch(() => ({ j: spare }))).j;
+  g.className = ''; g.replaceChildren(h('h2', '', 'Settings'), h('p', 'm', 'Everything is saved on this PC, in the .kaha folder in your user folder.'),
+    h('div', 'li', h('div', 'g', h('b', '', 'Second backup'), h('div', 'm name', to || 'Off. All copies are on this PC.'), to && h('div', spare.error ? 'm late' : 'm', spare.error, spare.error && ' ', spare.time ? `Last copy ${ago(spare.time).toLowerCase()}.` : '')), btn('btn', pickSpare, to ? 'Change' : 'Pick folder')),
+    h('div', 'row', btn('btn', () => { dark(document.documentElement.classList.contains('l')); g.close(); }, 'Light or dark'), btn('btn', restore, 'Restore'), btn('btn go', backup, 'Download backup'))); if (!g.open) g.showModal();
+}
 
 function addBar() {
   const q = h('form', 'add'), x = h('input'), g = h('button', 'go', 'Add'); x.id = 'txt'; x.autocomplete = 'off'; x.placeholder = 'Add anything'; x.ariaLabel = 'What to add';
@@ -271,15 +340,27 @@ function render(fresh) {
   const title = h('h1', '', view === 'Week' ? show(today(), { weekday: 'long', day: 'numeric', month: 'long' }) : view), had = document.activeElement?.id;
   let body; try { body = V[view]().flat(Infinity).filter(Boolean); } catch (e) { console.error(e); body = [h('p', 'err', 'This tab could not be shown: ' + e.message)]; }
   const m = $('main'); m.dataset.view = view; m.style.setProperty('--ago', opened - Date.now() + 'ms');
-  m.replaceChildren(h('div', 'top', title, view !== 'Locked' && bar), ...body); if (had === 'txt') $('#txt').focus();
+  m.replaceChildren(h('div', 'top', title, view !== 'Locked' && bar), ...(note ? [h('p', 'note', note, btn('lk', () => { note = ''; noted = true; render(); }, 'OK'))] : []), ...body); if (had === 'txt') $('#txt').focus();
 }
 async function load() {
-  const [p, d, c] = await Promise.all([api('posts'), api('docs'), api('activity')]); posts = p.j; docs = d.j; act = c.j; render();
+  const [p, d, c, b] = await Promise.all([api('posts'), api('docs'), api('activity'), api('backup').catch(() => ({ j: spare })), sync()]); posts = p.j; docs = d.j; act = c.j; spare = b.j; loaded = true; stale = false; day = today(); render();
 }
-const busy = () => $('dialog').open || ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName) || view === 'Locked' || [...document.querySelectorAll('video')].some(v => !v.paused);
+// An empty Add box is not someone typing: the cursor stays in it after you add something.
+const typing = () => { const a = document.activeElement; return ['INPUT', 'SELECT', 'TEXTAREA'].includes(a?.tagName) && (a.id !== 'txt' || !!a.value); };
+const busy = () => $('dialog').open || typing() || view === 'Locked' || [...document.querySelectorAll('video')].some(v => !v.paused);
 let day = today();
-setInterval(async () => { try { const c = (await api('activity')).j, same = JSON.stringify(c) === JSON.stringify(act) && day === today(); act = c; if (!same && !busy()) { day = today(); render(); } } catch { toast('Kaha stopped. Start it again on your PC.'); } }, 15000);
-addEventListener('focus', () => { if (D && !busy()) load().catch(() => {}); });
+setInterval(async () => {
+  try {
+    const c = (await api('activity')).j; if (pending.length) await flush();
+    const moved = await sync(); stale = stale || moved || day !== today() || JSON.stringify(c) !== JSON.stringify(act); act = c;
+    if (stale && !busy()) { stale = false; day = today(); render(); }
+  } catch (e) { toast(pending.length ? 'Not saved yet. Start Kaha again and it will save.' : e.message); }
+}, 15000);
+addEventListener('focus', () => {
+  if (!D) return; if (copied) { copied = false; toast('Your password may still be copied.', 'Clear it', wipe); }
+  if (pending.length) flush(); if (busy()) sync().then(m => { stale = stale || m; }); else load().catch(() => {});
+});
+addEventListener('beforeunload', e => { if (pending.length) e.preventDefault(); });
 let saved; try { saved = localStorage['kaha-look']; } catch { /* private window */ }
 dark(saved !== 'l');
 api('data').then(r => { D = r.j; render(); return load(); }).catch(e => { $('main').replaceChildren(h('p', 'err', 'Kaha could not start: ' + e.message)); });

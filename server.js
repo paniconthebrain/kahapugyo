@@ -35,13 +35,18 @@ export function createApp({ dir, logs, runner = run }) {
         return f ? media(req, res, f.file) : send(404, { error: 'File not found' });
       }
       if (req.headers['x-kaha'] !== '1') return send(403, { error: 'Not allowed' });
-      if (req.method === 'GET' && p === '/api/data') return send(200, store.data);
+      if (req.method === 'GET' && p === '/api/data') { if (store.note) res.setHeader('X-Kaha-Note', encodeURIComponent(store.note)); return send(200, store.data); }
       if (req.method === 'GET' && p === '/api/posts') return send(200, rescan());
       if (req.method === 'GET' && p === '/api/docs') return send(200, redocs());
       if (req.method === 'GET' && p === '/api/activity') return send(200, activity(logs));
       if (req.method === 'PUT' && p === '/api/data') {
         let body; try { body = JSON.parse(await read(req)); } catch { return send(400, { error: 'Could not read that.' }); }
-        try { return store.save(body) ? send(200, store.data) : send(409, store.data); } catch (e) { return send(400, { error: e.message }); }
+        try { return store.save(body, req.headers['x-kaha-restore'] === '1') ? send(200, store.data) : send(409, store.data); } catch (e) { return send(400, { error: e.message }); }
+      }
+      if (req.method === 'GET' && p === '/api/backup') return send(200, store.spared);
+      if (req.method === 'POST' && p === '/api/backup') {
+        let to; try { to = String(JSON.parse(await read(req)).folder); } catch { return send(400, { error: 'Could not read that.' }); }
+        try { await store.copyTo(to); return send(200, store.spared); } catch (e) { return send(400, { error: e.message }); }
       }
       const m = p.match(/^\/api\/(open|reveal)\/([0-9a-f]{40})$/);
       if (req.method === 'POST' && m) {
@@ -53,7 +58,7 @@ export function createApp({ dir, logs, runner = run }) {
       }
       send(404, { error: 'Not found' });
     } catch (e) { console.error(e); if (!res.headersSent) send(500, { error: 'Something went wrong. Check the Kaha window.' }); else res.destroy(); }
-  });
+  }).on('listening', () => { store.spare(); setInterval(() => store.spare(), 6e4).unref(); });
 }
 
 function read(req) {

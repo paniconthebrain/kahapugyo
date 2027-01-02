@@ -29,10 +29,11 @@ export function falls(e, day) {
   const last = +add(add(day.slice(0, 8) + '28', 4).slice(0, 8) + '01', -1).slice(8);
   return +day.slice(8) === Math.min(+e.date.slice(8), last);
 }
-// Next day it is still due. Anything missed stays due for up to 31 days.
+// Next day it is still due. A missed day stays due until you tick it, or until its next one comes round.
+const LATE = { day: 0, week: 6 };
 export function next(e, today) {
-  const done = new Set(e.done || []);
-  let d = e.repeat ? (add(today, -31) > e.date ? add(today, -31) : e.date) : e.date;
+  const done = new Set(e.done || []), from = add(today, -(LATE[e.repeat] ?? 31));
+  let d = e.repeat && from > e.date ? from : e.date;
   for (let i = 0; i < 800; i++, d = add(d, 1)) if (falls(e, d) && !done.has(d)) return d; else if (!e.repeat) return null;
   return null;
 }
